@@ -1,6 +1,32 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const coverage = require('../../static/js/ui-activity-coverage.js');
+
+test('meeting drafts persist account scope without confusing it with a milestone ID', () => {
+    const template = fs.readFileSync('templates/report_activity_coverage.html', 'utf8');
+    const body = template.split('function formPayload(form) {')[1].split(
+        '\n    function saveState', 1
+    )[0];
+    const context = {
+        FormData: class {
+            constructor(form) { this.form = form; }
+            get(key) { return this.form[key] ?? null; }
+        },
+    };
+    vm.createContext(context);
+    vm.runInContext('function formPayload(form) {' + body, context);
+    for (const milestone of ['account', '23']) {
+        const payload = context.formPayload({
+            customer_id: '7', milestone_id: milestone, subject: 'Customer workshop',
+            task_category: '861980004', duration_minutes: '60',
+        });
+        assert.equal(payload.customer_id, '7');
+        assert.equal(payload.milestone_id, milestone === 'account' ? null : '23');
+        assert.equal(payload.subject, 'Customer workshop');
+    }
+});
 
 test('defaults preserve the existing meeting audit entry view', () => {
     assert.deepEqual(coverage.validatePreferences({}),

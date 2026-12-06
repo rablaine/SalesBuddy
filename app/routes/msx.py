@@ -14,6 +14,7 @@ import math
 import queue
 import threading
 import time
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
@@ -482,10 +483,11 @@ def get_task_categories():
 @msx_bp.route('/tasks', methods=['POST'])
 def create_msx_task():
     """
-    Create a task on a milestone in MSX.
+    Create a task on a milestone or a linked customer account in MSX.
     
     Expected JSON body:
         milestone_id: MSX milestone GUID
+        customer_id: Local customer ID for account tasks, instead of milestone_id
         subject: Task title
         task_category: Category code (e.g., 861980004)
         duration_minutes: Duration in minutes (default: 60)
@@ -499,7 +501,30 @@ def create_msx_task():
         return jsonify({"success": False, "error": "JSON body required"}), 400
     
     data = request.json
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "JSON object required"}), 400
     milestone_id = data.get("milestone_id")
+    customer_id = data.get("customer_id")
+    if bool(milestone_id) == bool(customer_id):
+        return jsonify({
+            "success": False, "error": "Exactly one milestone_id or customer_id is required",
+        }), 400
+    customer = None
+    account_id = None
+    if customer_id:
+        try:
+            if isinstance(customer_id, bool):
+                raise ValueError
+            customer = db.session.get(Customer, int(customer_id))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "Valid customer_id required"}), 400
+        if customer is None:
+            return jsonify({"success": False, "error": "Customer not found"}), 404
+        account_id = extract_account_id_from_url(customer.tpid_url)
+        if not account_id:
+            return jsonify({
+                "success": False, "error": "Link this customer to an MSX account first.",
+            }), 400
     subject = data.get("subject")
     task_category = data.get("task_category")
     duration_minutes = data.get("duration_minutes", 60)
@@ -507,20 +532,20 @@ def create_msx_task():
     due_date = data.get("due_date")
     complete_on_create = data.get("complete_on_create") is True
     
-    if not milestone_id:
-        return jsonify({"success": False, "error": "milestone_id required"}), 400
     if not subject:
         return jsonify({"success": False, "error": "subject required"}), 400
     if not task_category:
         return jsonify({"success": False, "error": "task_category required"}), 400
     
+    target = {"account_id": account_id} if account_id else {}
     result = create_task(
         milestone_id=milestone_id,
         subject=subject,
         task_category=task_category,
         duration_minutes=duration_minutes,
         description=description,
-        due_date=due_date
+        due_date=due_date,
+        **target,
     )
     
     if result.get('success'):
@@ -528,8 +553,11 @@ def create_msx_task():
         local_task = None
         try:
             from app.services.msx_api import TASK_CATEGORIES, HVA_TASK_CATEGORIES
-            local_ms = Milestone.query.filter_by(msx_milestone_id=milestone_id).first()
-            if local_ms and result.get('task_id'):
+            local_ms = (
+                Milestone.query.filter_by(msx_milestone_id=milestone_id).first()
+                if milestone_id else None
+            )
+            if (local_ms or customer) and result.get('task_id'):
                 cat_name = next(
                     (c['label'] for c in TASK_CATEGORIES if c['value'] == task_category),
                     'Unknown',
@@ -542,20 +570,32 @@ def create_msx_task():
                     task_category=task_category,
                     task_category_name=cat_name,
                     is_hva=task_category in HVA_TASK_CATEGORIES,
-                    milestone_id=local_ms.id,
+                    milestone_id=local_ms.id if local_ms else None,
+                    customer_id=customer.id if customer else local_ms.customer_id,
+                    duration_minutes=duration_minutes,
+                    msx_created_on=datetime.now(timezone.utc),
+                    msx_regarding_id=account_id or milestone_id,
+                    msx_regarding_type='account' if account_id else 'msp_engagementmilestone',
+                    msx_regarding_name=(
+                        customer.name if customer else local_ms.display_text
+                    ),
                 )
                 if due_date:
-                    from datetime import datetime as _dt
                     try:
-                        local_task.due_date = _dt.fromisoformat(
+                        local_task.due_date = datetime.fromisoformat(
                             due_date.replace('Z', '+00:00').replace('+00:00', '')
                         )
                     except (ValueError, AttributeError):
-                        pass
+                        logger.warning('Invalid due date returned for task %s', result['task_id'])
                 db.session.add(local_task)
                 db.session.commit()
-        except Exception as e:
-            logger.warning(f'Could not save task locally: {e}')
+        except SQLAlchemyError:
+            db.session.rollback()
+            local_task = None
+            logger.exception('Could not save created MSX task locally')
+            result['storage_warning'] = (
+                'Task created in MSX, but local storage failed. Refresh MSX tasks before retrying.'
+            )
 
         if complete_on_create and result.get('task_id'):
             close_result = close_msx_task(result['task_id'])
@@ -563,6 +603,7 @@ def create_msx_task():
             if result['completed'] and local_task:
                 local_task.statecode = 1
                 local_task.statuscode = 5
+                local_task.actual_end = datetime.now(timezone.utc)
                 db.session.commit()
             if not result['completed']:
                 result['completion_warning'] = (

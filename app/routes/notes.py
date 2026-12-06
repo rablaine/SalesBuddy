@@ -12,7 +12,9 @@ from uuid import UUID
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models import db, Note, NoteSaveReceipt, Customer, Seller, Territory, Topic, Partner, Milestone, Opportunity, MsxTask, UserPreference, NoteTemplate, NoteAttendee, SolutionEngineer, CustomerContact, PartnerContact, InternalContact
-from app.services.msx_api import TASK_CATEGORIES, add_user_to_milestone_team
+from app.services.msx_api import (
+    TASK_CATEGORIES, add_user_to_milestone_team, extract_account_id_from_url,
+)
 from app.services.seller_mode import get_seller_mode_seller_id as _get_seller_mode_seller_id
 from app.services.backup import schedule_customer_backup as _schedule_customer_backup
 from app.services.milestone_tracking import track_note_on_milestones
@@ -88,7 +90,7 @@ def _editor_save_preflight(note: Note | None = None) -> tuple[Response, int] | N
     if request.form.get('task_subject', '').strip() and not request.form.get('created_task_id'):
         return jsonify(
             success=False,
-            error='Create the milestone task first, or clear its fields before saving the note.',
+            error='Create the MSX task first, or clear its fields before saving the note.',
         ), 400
     return None
 
@@ -157,11 +159,6 @@ def _handle_milestone_and_task(note):
     msx_ids = request.form.getlist('milestone_msx_id')
     # Filter out empty strings
     msx_ids = [mid.strip() for mid in msx_ids if mid.strip()]
-    
-    if not msx_ids:
-        # No milestones selected - clear any existing
-        note.milestones = []
-        return True, None
     
     # Parallel metadata arrays from hidden inputs
     names = request.form.getlist('milestone_name')
@@ -244,6 +241,8 @@ def _handle_milestone_and_task(note):
     created_task_id = request.form.get('created_task_id', '').strip()
     
     if created_task_id:
+        if not note.customer_id:
+            return False, 'MSX tasks require a customer note.'
         # Task was pre-created - just store the local record
         task_subject = request.form.get('task_subject', '').strip()
         task_category = request.form.get('task_category', '').strip()
@@ -270,6 +269,9 @@ def _handle_milestone_and_task(note):
         # Just link the existing record to this note instead of creating a duplicate.
         existing_task = MsxTask.query.filter_by(msx_task_id=created_task_id).first()
         if existing_task:
+            customer = existing_task.related_customer
+            if customer and customer.id != note.customer_id:
+                return False, 'The created task belongs to a different customer.'
             existing_task.note = note
             logger.info(f"Linked existing MSX task {created_task_id} to note")
         else:
@@ -292,7 +294,15 @@ def _handle_milestone_and_task(note):
                 is_hva=created_task_is_hva,
                 due_date=task_due_date,
                 note=note,
-                milestone=first_milestone
+                milestone=first_milestone,
+                customer_id=note.customer_id,
+                msx_regarding_id=(
+                    first_milestone.msx_milestone_id if first_milestone
+                    else extract_account_id_from_url(note.customer.tpid_url)
+                ),
+                msx_regarding_type=(
+                    'msp_engagementmilestone' if first_milestone else 'account'
+                ),
             )
             db.session.add(msx_task)
             logger.info(f"Created and linked MSX task {created_task_id} to note")

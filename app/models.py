@@ -1516,7 +1516,7 @@ class Milestone(db.Model):
 
 
 class MsxTask(db.Model):
-    """Owned MSX task, optionally linked to a local milestone, note, or meeting."""
+    """Owned MSX task, optionally linked to a customer, milestone, note, or meeting."""
     __tablename__ = 'msx_tasks'
     
     id = db.Column(db.Integer, primary_key=True)
@@ -1551,12 +1551,30 @@ class MsxTask(db.Model):
         unique=True,
     )
     milestone_id = db.Column(db.Integer, db.ForeignKey('milestones.id'), nullable=True)
+    customer_id = db.Column(
+        db.Integer, db.ForeignKey('customers.id'), nullable=True, index=True,
+    )
     created_at = db.Column(db.DateTime, default=utc_now, nullable=False)
     
     # Relationships
     note = db.relationship('Note', backref=db.backref('msx_tasks', lazy='dynamic'))
     meeting = db.relationship('PrefetchedMeeting', back_populates='activity')
     milestone = db.relationship('Milestone', back_populates='tasks')
+    customer = db.relationship('Customer')
+
+    @property
+    def related_customer(self) -> Customer | None:
+        """Resolve direct account attribution or the existing milestone parent."""
+        return self.customer or (self.milestone.customer if self.milestone else None)
+
+    @property
+    def related_display_text(self) -> str:
+        """Label the regarding record without requiring a local milestone."""
+        if self.milestone:
+            return self.milestone.display_text
+        if self.related_customer:
+            return f'Account: {self.related_customer.name}'
+        return self.msx_regarding_name or ''
     
     def __repr__(self) -> str:
         return f'<MsxTask {self.id}: {self.subject[:50]}>'

@@ -62,7 +62,7 @@ def change_hva_category(task: MsxTask, category: int) -> dict:
 def _serialize_hva(task: MsxTask) -> dict:
     """Serialize shared cached activity details for the inventory and note editor."""
     milestone = task.milestone
-    customer = milestone.customer if milestone else None
+    customer = task.related_customer
     return {
         "id": task.id, "msx_task_id": task.msx_task_id, "subject": task.subject,
         "description": task.description, "url": build_task_url(task.msx_task_id),
@@ -74,7 +74,7 @@ def _serialize_hva(task: MsxTask) -> dict:
         "customer_id": customer.id if customer else None,
         "customer": customer.name if customer else None,
         "milestone_id": milestone.id if milestone else None,
-        "related": milestone.display_text if milestone else task.msx_regarding_name,
+        "related": task.related_display_text,
     }
 
 
@@ -129,12 +129,15 @@ def get_hva_inventory(
     if start and end and start > end:
         raise ValueError("The date window must end on or after its start.")
 
-    query = MsxTask.query.outerjoin(Milestone).outerjoin(Customer).filter(
+    customer_scope = func.coalesce(MsxTask.customer_id, Milestone.customer_id)
+    query = MsxTask.query.outerjoin(Milestone).outerjoin(
+        Customer, Customer.id == customer_scope,
+    ).filter(
         MsxTask.is_hva.is_(True), MsxTask.is_current_owner.is_(True),
         MsxTask.task_category.in_(HVA_TASK_CATEGORIES),
     )
     if customer_id is not None:
-        query = query.filter(Milestone.customer_id == customer_id)
+        query = query.filter(customer_scope == customer_id)
     if category is not None:
         query = query.filter(MsxTask.task_category == category)
     if status == "unknown":
@@ -180,6 +183,7 @@ def get_hva_inventory(
     ordered = column.asc() if direction == "asc" else column.desc()
     tasks = query.options(
         joinedload(MsxTask.milestone).joinedload(Milestone.customer),
+        joinedload(MsxTask.customer),
     ).order_by(ordered.nullslast(), MsxTask.id.desc()).offset((page - 1) * per_page).limit(
         per_page,
     ).all()

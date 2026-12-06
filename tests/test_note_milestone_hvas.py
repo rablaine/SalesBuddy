@@ -84,6 +84,103 @@ def test_cached_history_is_complete_scoped_case_insensitive_and_read_only(
     remote.assert_not_called()
 
 
+def test_account_task_links_to_note_without_a_milestone(client, sample_data):
+    """Saving a customer note must not skip its precreated account task."""
+    from app.routes.notes import _handle_milestone_and_task
+
+    note = db.session.get(Note, sample_data['call1_id'])
+    task = MsxTask(
+        msx_task_id=str(uuid4()), subject='Account workshop',
+        task_category=861980004, customer_id=note.customer_id, msx_regarding_type='account',
+    )
+    db.session.add(task)
+    db.session.commit()
+    with client.application.test_request_context(method='POST', data={
+        'customer_id': str(note.customer_id), 'created_task_id': task.msx_task_id,
+    }):
+        assert _handle_milestone_and_task(note) == (True, None)
+    db.session.commit()
+    assert task.note_id == note.id
+    assert note.milestones == []
+    assert task.milestone_id is None
+
+
+def test_note_task_creation_is_customer_only_without_an_extra_chooser(client, sample_data):
+    """Only customer notes offer MSX tasks, without an additional target selection."""
+    from bs4 import BeautifulSoup
+
+    customer = client.get(f'/note/new?customer_id={sample_data["customer1_id"]}')
+    general = client.get('/note/new')
+    customer_form = BeautifulSoup(customer.data, 'html.parser')
+    assert customer_form.select_one('#task_creation_section')
+    assert customer_form.select_one('#task_subject')
+    assert [
+        field['name'] for field in customer_form.select('#task_form_fields select[name]')
+    ] == ['task_category']
+    assert not BeautifulSoup(general.data, 'html.parser').select_one('#task_creation_section')
+
+
+@pytest.mark.parametrize('milestone_count', [0, 1, 2])
+def test_note_task_storage_recovery_uses_the_first_milestone_or_account(
+    client, sample_data, milestone_count,
+):
+    """Recovery follows the same automatic task target as the note creation request."""
+    from app.routes.notes import _handle_milestone_and_task
+
+    note = db.session.get(Note, sample_data['call1_id'])
+    account_id = str(uuid4())
+    note.customer.tpid_url = f'https://example.test/?id={account_id}'
+    milestone_ids = [str(uuid4()) for _ in range(milestone_count)]
+    for milestone_id in milestone_ids:
+        db.session.add(Milestone(
+            msx_milestone_id=milestone_id, url='https://example.test/milestone',
+            customer_id=note.customer_id, on_my_team=True,
+        ))
+    db.session.commit()
+    task_id = str(uuid4())
+    data = {
+        'customer_id': str(note.customer_id), 'created_task_id': task_id,
+        'task_subject': 'Account workshop',
+        'task_category': '861980004', 'created_task_is_hva': '1',
+    }
+    if milestone_ids:
+        data['milestone_msx_id'] = milestone_ids
+    with client.application.test_request_context(method='POST', data=data):
+        assert _handle_milestone_and_task(note) == (True, None)
+    db.session.commit()
+    task = MsxTask.query.filter_by(msx_task_id=task_id).one()
+    assert task.note_id == note.id
+    assert task.customer_id == note.customer_id
+    assert task.msx_regarding_id == (milestone_ids[0] if milestone_ids else account_id)
+    assert task.msx_regarding_type == (
+        'msp_engagementmilestone' if milestone_ids else 'account'
+    )
+    assert (task.milestone.msx_milestone_id if task.milestone else None) == (
+        milestone_ids[0] if milestone_ids else None
+    )
+    assert len(note.milestones) == milestone_count
+
+
+def test_created_account_task_cannot_be_linked_to_a_different_customer(client, sample_data):
+    """Changing the note customer cannot silently move an already-created MSX task."""
+    from app.routes.notes import _handle_milestone_and_task
+
+    note = db.session.get(Note, sample_data['call1_id'])
+    task = MsxTask(
+        msx_task_id=str(uuid4()), subject='Other account workshop', task_category=861980004,
+        customer_id=sample_data['customer2_id'],
+    )
+    db.session.add(task)
+    db.session.commit()
+    with client.application.test_request_context(method='POST', data={
+        'customer_id': str(note.customer_id), 'created_task_id': task.msx_task_id,
+    }):
+        success, error = _handle_milestone_and_task(note)
+    assert success is False
+    assert 'different customer' in error
+    assert task.note_id is None
+
+
 def test_history_does_not_silently_truncate_large_milestone_lists(client, milestone_hvas):
     """Every cached HVA is available, independent of the report's page size."""
     milestones, tasks = milestone_hvas

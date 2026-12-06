@@ -528,6 +528,28 @@ Content-Type: application/json
 | `ownerid@odata.bind` | Task owner |
 | `description` | Optional description text |
 
+### Account-level tasks
+
+When there is no milestone yet, create the same task with
+`regardingobjectid_account_task@odata.bind: "/accounts({account_id})"` instead
+of the milestone binding. MSX relationship metadata verified this navigation
+property; the generic Dynamics name `regardingobjectid_account` is not the
+task navigation property in MSX. Send exactly one regarding binding.
+
+The note editor automatically creates tasks on the first selected milestone,
+or on the customer account when no milestone is selected. Meeting Activity
+Coverage offers **Create on account** alongside milestone destinations.
+A customer must be selected and linked to an MSX account for account tasks.
+General notes do not offer MSX task creation. Selecting a milestone
+retains the existing team-join behavior; account tasks do not join a milestone team.
+Both flows retain their existing task completion behavior.
+
+Local `msx_tasks.customer_id` records customer attribution independently of
+`milestone_id`. Startup backfills cached account parents and milestone parents,
+and the existing owned-task sync refreshes both regarding metadata and customer
+links. Account tasks participate in HVA customer filters and meeting reconciliation,
+but do not count as evidence for any particular milestone.
+
 ### Getting the Task ID
 
 The created task ID is returned in the `OData-EntityId` response header:

@@ -14,6 +14,85 @@ const row = {
     created: '2026-10-01T12:00:00+00:00', due: null, completed: null,
 };
 
+function noteTaskHarness() {
+    const template = fs.readFileSync('templates/note_form.html', 'utf8');
+    function extract(name, end) {
+        return template.split('function ' + name + '() {')[1].split(end)[0];
+    }
+    const elements = {
+        customer_id: {value: '7'}, task_subject: {value: 'Architecture workshop'},
+        task_category: {value: '861980004'}, task_description: {value: 'Technical review'},
+        task_due_date: {value: '2026-12-07'},
+        create_task_btn: {innerHTML: 'Create', disabled: false},
+        task_form_fields: {style: {}}, task_created_status: {style: {}},
+        task_created_link: {style: {}},
+    };
+    for (const id of ['created_task_id', 'created_task_url', 'created_task_category_name',
+        'created_task_is_hva']) elements[id] = {value: ''};
+    const requests = [], errors = [];
+    const context = {
+        document: {
+            getElementById: id => elements[id],
+            createElement: () => ({}),
+        },
+        taskCreationSection: {style: {}},
+        customerData: {7: {name: 'Customer'}}, selectedMilestones: [],
+        taskCategories: [{value: 861980004, label: 'Architecture', is_hva: true}],
+        taskOutcome: '', applyPendingTaskSuggestion() {}, saveDraft: () => true,
+        showTaskError: error => errors.push(error), hideTaskError() {},
+        window: {}, alert() {},
+        fetch: async (url, options) => {
+            requests.push({url, payload: JSON.parse(options.body)});
+            return {json: async () => ({success: true, task_id: 'created-task'})};
+        },
+    };
+    vm.createContext(context);
+    vm.runInContext(
+        'function updateTaskCreationSection() {' +
+        extract('updateTaskCreationSection', '\nfunction createTaskInMSX') +
+        '\nfunction createTaskInMSX() {' + extract('createTaskInMSX', '\nfunction clearCreatedTask'),
+        context,
+    );
+    return {context, elements, requests, errors};
+}
+
+test('note task creation stays available with or without selected milestones', () => {
+    const h = noteTaskHarness();
+    h.context.updateTaskCreationSection();
+    assert.equal(h.context.taskCreationSection.style.display, 'block');
+    h.context.selectedMilestones = [{id: firstId, name: 'Milestone'}];
+    h.context.updateTaskCreationSection();
+    assert.equal(h.context.taskCreationSection.style.display, 'block');
+    h.context.selectedMilestones = [];
+    h.context.updateTaskCreationSection();
+    assert.equal(h.context.taskCreationSection.style.display, 'block');
+    h.elements.customer_id.value = '';
+    h.context.updateTaskCreationSection();
+    assert.equal(h.context.taskCreationSection.style.display, 'none');
+});
+
+test('note task requests automatically use the first milestone or the account', async () => {
+    for (const ids of [[], [firstId], [firstId, secondId], [secondId, firstId]]) {
+        const h = noteTaskHarness();
+        h.context.selectedMilestones = ids.map(id => ({id, name: 'Milestone'}));
+        await h.context.createTaskInMSX();
+        assert.equal(h.requests.length, 1);
+        assert.equal(h.requests[0].payload.milestone_id, ids[0] || null);
+        assert.equal(h.requests[0].payload.customer_id, ids.length ? null : '7');
+        assert.equal(h.requests[0].payload.complete_on_create, true);
+        assert.equal(h.elements.created_task_id.value, 'created-task');
+        assert.equal(h.errors.length, 0);
+    }
+});
+
+test('note task creation cannot run without a customer', async () => {
+    const h = noteTaskHarness();
+    h.elements.customer_id.value = '';
+    await h.context.createTaskInMSX();
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.errors.length, 1);
+});
+
 function harness(ids = [firstId], hasContainer = true) {
     const document = new EventEmitter();
     document.addEventListener = document.on.bind(document);

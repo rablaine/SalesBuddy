@@ -78,6 +78,21 @@ def test_inventory_counts_each_owned_hva_once_including_unlinked_and_old_tasks(h
     assert get_hva_inventory()["complete_inventory"] is True
 
 
+def test_account_hvas_participate_in_customer_search_filter_and_display(hva_rows):
+    """Direct-account HVA attribution behaves like milestone-derived customer attribution."""
+    task = hva_rows['rows'][2]
+    task.customer_id = hva_rows['customer'].id
+    task.msx_regarding_type = 'account'
+    db.session.commit()
+    result = get_hva_inventory(customer_id=hva_rows['customer'].id)
+    assert result['summary']['total'] == 3
+    row = next(row for row in result['rows'] if row['id'] == task.id)
+    assert row['customer'] == hva_rows['customer'].name
+    assert row['related'] == 'Account: Inventory customer'
+    assert row['milestone_id'] is None
+    assert get_hva_inventory(search='Inventory customer')['summary']['total'] == 3
+
+
 def test_status_customer_category_search_and_inclusive_utc_date_windows(hva_rows):
     """Filters apply to the activity itself and full matching totals, not to its parent date."""
     assert get_hva_inventory(status="completed")["summary"]["total"] == 1

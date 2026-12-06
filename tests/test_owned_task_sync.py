@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.models import Milestone, MsxTask, SyncStatus, db
+from app.models import Customer, Milestone, MsxTask, SyncStatus, db
 from app.services import milestone_sync, msx_api
 
 
@@ -167,6 +167,37 @@ def test_owned_stage_database_failure_rolls_back_membership_and_new_tasks(client
     assert task.is_current_owner is True
     assert MsxTask.query.count() == 1
     assert SyncStatus.query.filter_by(sync_type="owned_tasks").first() is None
+
+
+def test_owned_account_task_sync_and_migration_preserve_customer_attribution(client, monkeypatch):
+    """Existing and newly imported account activities resolve the same local customer."""
+    from app.migrations import _migrate_task_customer_links
+
+    account_id = 'aabbccdd-1111-2222-3333-444455556666'
+    customer = Customer(
+        name='Account parent', tpid=543219, tpid_url=f'https://example.test/?id={account_id}',
+    )
+    task = MsxTask(
+        msx_task_id='cached-account-task', subject='Account workshop', task_category=861980004,
+        msx_regarding_id=account_id.upper(), msx_regarding_type='account',
+    )
+    db.session.add_all([customer, task])
+    db.session.commit()
+    _migrate_task_customer_links(db)
+    _migrate_task_customer_links(db)
+    assert task.customer_id == customer.id
+    monkeypatch.setattr(milestone_sync, 'get_tasks_for_milestones', Mock(return_value={
+        'success': True, 'tasks': [
+            {'task_id': task_id, 'subject': 'Account workshop', 'task_category': 861980004,
+             'milestone_msx_id': account_id.upper(), 'regarding_type': 'account'}
+            for task_id in ['cached-account-task', 'new-account-task']
+        ],
+    }))
+    assert finish_tasks()['success'] is True
+    for stored in MsxTask.query.all():
+        assert stored.customer_id == customer.id
+        assert stored.milestone_id is None
+    assert MsxTask.query.count() == 2
 
 
 def test_owned_stage_fetch_exception_reports_failure_without_membership_changes(client, monkeypatch):

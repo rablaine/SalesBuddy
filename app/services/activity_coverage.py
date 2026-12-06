@@ -13,7 +13,8 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from flask import Flask
-from sqlalchemy import case
+from sqlalchemy import case, func
+from sqlalchemy.orm import joinedload
 
 from app.models import (
     ActivityCoveragePopulation,
@@ -27,7 +28,9 @@ from app.models import (
     db,
 )
 from app.services.job_queue import job_handler
-from app.services.msx_api import HVA_TASK_CATEGORIES, TASK_CATEGORIES
+from app.services.msx_api import (
+    HVA_TASK_CATEGORIES, TASK_CATEGORIES, extract_account_id_from_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -183,8 +186,6 @@ def _status(meeting: PrefetchedMeeting, task: MsxTask | None) -> str:
         return 'logged'
     if meeting.customer_id is None:
         return 'needs_customer'
-    if meeting.milestone_id is None:
-        return 'needs_milestone'
     return 'ready'
 
 
@@ -192,9 +193,10 @@ def _candidate_tasks(meeting: PrefetchedMeeting) -> list[dict[str, Any]]:
     if meeting.customer_id is None:
         return []
     tasks = (
-        MsxTask.query.join(Milestone)
-        .filter(Milestone.customer_id == meeting.customer_id)
+        MsxTask.query.outerjoin(Milestone)
+        .filter(func.coalesce(MsxTask.customer_id, Milestone.customer_id) == meeting.customer_id)
         .filter(MsxTask.meeting_id.is_(None))
+        .options(joinedload(MsxTask.customer), joinedload(MsxTask.milestone))
         .order_by(MsxTask.created_at.desc())
         .all()
     )
@@ -204,7 +206,7 @@ def _candidate_tasks(meeting: PrefetchedMeeting) -> list[dict[str, Any]]:
             'id': task.id,
             'subject': task.subject,
             'category': task.task_category_name,
-            'milestone': task.milestone.display_text,
+            'milestone': task.related_display_text,
             'url': task.msx_task_url,
             'activity_date': _task_activity_date(task).isoformat(),
             'created_on': (
@@ -228,7 +230,10 @@ def reconcile_existing_activities(today: date | None = None) -> dict[str, int]:
         .filter(~PrefetchedMeeting.activity.has())
         .all()
     )
-    tasks = MsxTask.query.join(Milestone).filter(MsxTask.meeting_id.is_(None)).all()
+    tasks = MsxTask.query.filter(MsxTask.meeting_id.is_(None)).options(
+        joinedload(MsxTask.customer),
+        joinedload(MsxTask.milestone).joinedload(Milestone.customer),
+    ).all()
     meetings_by_customer_date: dict[
         tuple[int, date], list[PrefetchedMeeting]
     ] = defaultdict(list)
@@ -242,10 +247,11 @@ def reconcile_existing_activities(today: date | None = None) -> dict[str, int]:
     meeting_matches: dict[int, list[MsxTask]] = defaultdict(list)
     for task in tasks:
         activity_date = _task_activity_date(task)
-        if not activity_date or not task.milestone:
+        customer = task.related_customer
+        if not activity_date or customer is None:
             continue
         candidates = meetings_by_customer_date.get(
-            (task.milestone.customer_id, activity_date),
+            (customer.id, activity_date),
             [],
         )
         if task.note_id:
@@ -253,7 +259,7 @@ def reconcile_existing_activities(today: date | None = None) -> dict[str, int]:
         else:
             confident = [
                 meeting for meeting in candidates
-                if meeting.milestone_id == task.milestone_id
+                if (task.milestone_id is not None and meeting.milestone_id == task.milestone_id)
                 or _subject_similarity(meeting, task) >= 0.68
             ]
         if confident:
@@ -965,6 +971,8 @@ def update_meeting_draft(meeting_id: int, data: dict[str, Any]) -> PrefetchedMee
 
     milestone_id = data.get('milestone_id')
     milestone = db.session.get(Milestone, int(milestone_id)) if milestone_id else None
+    if milestone_id and milestone is None:
+        raise ValueError('Milestone not found')
     if milestone and milestone.customer_id != customer_id:
         raise ValueError('Milestone does not belong to selected customer')
     meeting.customer_id = customer_id
@@ -999,11 +1007,13 @@ def link_existing_activity(meeting_id: int, task_id: int) -> MsxTask:
         raise ValueError('Meeting already has an MSX activity')
     if task.meeting_id and task.meeting_id != meeting.id:
         raise ValueError('Activity is already linked to another meeting')
-    if task.milestone is None:
-        raise ValueError('Activity needs a locally synced milestone before linking it to a meeting')
-    if meeting.customer_id and task.milestone.customer_id != meeting.customer_id:
+    customer = task.related_customer
+    if customer is None:
+        raise ValueError('Activity needs a locally synced customer before linking it to a meeting')
+    if meeting.customer_id and customer.id != meeting.customer_id:
         raise ValueError('Activity belongs to a different customer')
     task.meeting_id = meeting.id
+    meeting.customer_id = customer.id
     meeting.milestone_id = task.milestone_id
     db.session.commit()
     return task
@@ -1020,10 +1030,16 @@ def create_meeting_activity(meeting_id: int, warnings: list[str] | None = None) 
         existing = _linked_task(meeting)
         if existing:
             return _complete_activity(existing)
-        if not meeting.milestone_id or not meeting.selected_milestone:
-            raise ValueError('Select a milestone before creating activity')
-        if not meeting.selected_milestone.msx_milestone_id:
+        if meeting.customer is None:
+            raise ValueError('Select a customer before creating activity')
+        milestone = meeting.selected_milestone
+        if milestone and milestone.customer_id != meeting.customer_id:
+            raise ValueError('Milestone does not belong to selected customer')
+        if milestone and not milestone.msx_milestone_id:
             raise ValueError('Selected milestone has no MSX ID')
+        account_id = None if milestone else extract_account_id_from_url(meeting.customer.tpid_url)
+        if not milestone and not account_id:
+            raise ValueError('Link this customer to an MSX account first.')
 
         subject = meeting.draft_subject or meeting.subject
         description = (
@@ -1037,14 +1053,16 @@ def create_meeting_activity(meeting_id: int, warnings: list[str] | None = None) 
         if scheduled_start.tzinfo is None:
             scheduled_start = scheduled_start.replace(tzinfo=timezone.utc)
         scheduled_end = scheduled_start + timedelta(minutes=duration)
+        target = {'account_id': account_id} if account_id else {}
         result = create_task(
-            milestone_id=meeting.selected_milestone.msx_milestone_id,
+            milestone_id=milestone.msx_milestone_id if milestone else None,
             subject=subject,
             task_category=category,
             duration_minutes=duration,
             description=description or None,
             start_date=scheduled_start.isoformat(),
             due_date=scheduled_end.isoformat(),
+            **target,
         )
         if not result.get('success'):
             raise RuntimeError(result.get('error') or 'MSX activity creation failed')
@@ -1066,6 +1084,12 @@ def create_meeting_activity(meeting_id: int, warnings: list[str] | None = None) 
             note_id=meeting.note_id,
             meeting_id=meeting.id,
             milestone_id=meeting.milestone_id,
+            customer_id=meeting.customer_id,
+            msx_regarding_id=milestone.msx_milestone_id if milestone else account_id,
+            msx_regarding_type='msp_engagementmilestone' if milestone else 'account',
+            msx_regarding_name=(
+                milestone.display_text if milestone else meeting.customer.name
+            ),
         )
         db.session.add(task)
         db.session.commit()

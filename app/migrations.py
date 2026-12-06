@@ -437,8 +437,39 @@ def run_migrations(db):
     # =========================================================================
     # End migrations
     # =========================================================================
-    
+    _migrate_task_customer_links(db)
+
     print("Database schema up to date.")
+
+
+def _migrate_task_customer_links(db) -> None:
+    """Add indexed customer attribution and backfill cached account task parents."""
+    from app.models import Customer, Milestone, MsxTask
+    from app.services.msx_api import extract_account_id_from_url
+
+    inspector = inspect(db.engine)
+    if 'msx_tasks' not in inspector.get_table_names():
+        return
+    _add_column_if_not_exists(
+        db, inspector, 'msx_tasks', 'customer_id', 'INTEGER REFERENCES customers(id)',
+    )
+    with db.engine.begin() as conn:
+        conn.execute(text(
+            'CREATE INDEX IF NOT EXISTS ix_msx_tasks_customer_id ON msx_tasks(customer_id)'
+        ))
+    accounts = {
+        account_id.lower(): customer_id
+        for customer_id, url in db.session.query(Customer.id, Customer.tpid_url)
+        for account_id in [extract_account_id_from_url(url)]
+        if account_id
+    }
+    milestones = dict(db.session.query(Milestone.id, Milestone.customer_id).all())
+    for task in MsxTask.query.filter(MsxTask.customer_id.is_(None)).all():
+        if task.msx_regarding_type == 'account':
+            task.customer_id = accounts.get((task.msx_regarding_id or '').lower())
+        elif task.milestone_id:
+            task.customer_id = milestones.get(task.milestone_id)
+    db.session.commit()
 
 
 def _sqlite_table_definitions(create_sql: str) -> list[str]:

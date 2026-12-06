@@ -1189,7 +1189,7 @@ def _activity_coverage_task_payload(task: MsxTask) -> dict:
         'task_url': task.msx_task_url,
         'subject': task.subject,
         'category': task.task_category_name or '',
-        'milestone': task.milestone.display_text if task.milestone else '',
+        'milestone': task.related_display_text,
     }
 
 
