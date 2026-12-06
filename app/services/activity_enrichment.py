@@ -9,7 +9,9 @@ from typing import Any
 
 from app.gateway_client import gateway_call
 from app.models import Job, Milestone, PrefetchedMeeting, SyncStatus, UserPreference, db
-from app.services.activity_coverage import fiscal_year_bounds
+from app.services.activity_coverage import (
+    fiscal_year_bounds, get_meeting_blocklist, matching_blocklist_phrases,
+)
 from app.services.job_queue import job_handler
 from app.services.msx_api import HVA_TASK_CATEGORIES
 from app.services.workiq_service import get_meeting_summary
@@ -214,10 +216,11 @@ def _refresh_local_milestones() -> dict[str, Any]:
 
 def prepare_enrichment(force: bool = False) -> dict[str, Any]:
     """Prepare eligible meeting inputs in the worker, not in a request."""
-    PrefetchedMeeting.query.filter_by(enrichment_status=STATUS_RUNNING).update({
-        PrefetchedMeeting.enrichment_status: STATUS_FAILED,
-        PrefetchedMeeting.enrichment_error: 'Previous enrichment was interrupted',
-    })
+    blocklist = get_meeting_blocklist()
+    for meeting in PrefetchedMeeting.query.filter_by(enrichment_status=STATUS_RUNNING).all():
+        if not matching_blocklist_phrases(meeting.subject, blocklist):
+            meeting.enrichment_status = STATUS_FAILED
+            meeting.enrichment_error = 'Previous enrichment was interrupted'
     fiscal_start, fiscal_end = fiscal_year_bounds()
     query = (
         PrefetchedMeeting.query
@@ -233,7 +236,10 @@ def prepare_enrichment(force: bool = False) -> dict[str, Any]:
             PrefetchedMeeting.enrichment_status == STATUS_FAILED,
             PrefetchedMeeting.enrichment_status == STATUS_QUEUED,
         ))
-    meetings = query.all()
+    meetings = [
+        meeting for meeting in query.all()
+        if not matching_blocklist_phrases(meeting.subject, blocklist)
+    ]
     for meeting in meetings:
         if force:
             meeting.milestone_id = None
@@ -271,6 +277,8 @@ def get_enrichment_status() -> dict[str, Any]:
         .filter(~PrefetchedMeeting.activity.has())
         .all()
     )
+    blocklist = get_meeting_blocklist()
+    rows = [row for row in rows if not matching_blocklist_phrases(row.subject, blocklist)]
     counts = {
         status: sum(1 for row in rows if row.enrichment_status == status)
         for status in (STATUS_QUEUED, STATUS_RUNNING, STATUS_COMPLETE, STATUS_FAILED)
@@ -305,9 +313,18 @@ def process_enrichment_job(payload: dict[str, Any]) -> dict[str, Any]:
     """Enrich queued meetings concurrently and persist each completed result."""
     meeting_ids = [int(value) for value in payload.get('meeting_ids', [])]
     if not meeting_ids:
-        return {'success': True, 'total': 0, 'completed': 0, 'failed': 0}
+        return {'success': True, 'total': 0, 'completed': 0, 'failed': 0, 'skipped': 0}
+    blocklist = get_meeting_blocklist()
+    eligible_ids = [
+        meeting.id for meeting in PrefetchedMeeting.query.filter(
+            PrefetchedMeeting.id.in_(meeting_ids),
+        ).all()
+        if not matching_blocklist_phrases(meeting.subject, blocklist)
+    ]
+    if not eligible_ids:
+        return {'success': True, 'total': 0, 'completed': 0, 'failed': 0, 'skipped': 0}
     PrefetchedMeeting.query.filter(
-        PrefetchedMeeting.id.in_(meeting_ids),
+        PrefetchedMeeting.id.in_(eligible_ids),
         PrefetchedMeeting.enrichment_status == STATUS_RUNNING,
     ).update({
         PrefetchedMeeting.enrichment_status: STATUS_QUEUED,
@@ -320,7 +337,7 @@ def process_enrichment_job(payload: dict[str, Any]) -> dict[str, Any]:
     _refresh_local_milestones()
     meetings = (
         PrefetchedMeeting.query
-        .filter(PrefetchedMeeting.id.in_(meeting_ids))
+        .filter(PrefetchedMeeting.id.in_(eligible_ids))
         .filter(PrefetchedMeeting.enrichment_status == STATUS_QUEUED)
         .all()
     )
@@ -338,13 +355,10 @@ def process_enrichment_job(payload: dict[str, Any]) -> dict[str, Any]:
             .order_by(Milestone.on_my_team.desc(), Milestone.due_date.desc())
             .all()
         )
-        meeting.enrichment_status = STATUS_RUNNING
-        meeting.enrichment_attempts = (meeting.enrichment_attempts or 0) + 1
         work_items.append({
             'meeting_id': meeting.id,
             'subject': meeting.subject,
             'meeting_date': meeting.meeting_date.isoformat(),
-            'attempt': meeting.enrichment_attempts,
             'custom_prompt': custom_prompt,
             'milestones': [_milestone_payload(item) for item in milestones],
         })
@@ -352,14 +366,42 @@ def process_enrichment_job(payload: dict[str, Any]) -> dict[str, Any]:
 
     completed = 0
     failed = 0
+    skipped = 0
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(work_items) or 1)) as executor:
-        futures = {
-            executor.submit(_enrich_external, item): item['meeting_id']
-            for item in work_items
-        }
-        for future in as_completed(futures):
-            meeting = db.session.get(PrefetchedMeeting, futures[future])
+        remaining = iter(work_items)
+        futures = {}
+        while True:
+            while len(futures) < MAX_WORKERS:
+                item = next(remaining, None)
+                if item is None:
+                    break
+                meeting = db.session.get(
+                    PrefetchedMeeting, item['meeting_id'], populate_existing=True,
+                )
+                if meeting is None or matching_blocklist_phrases(
+                    meeting.subject, get_meeting_blocklist(),
+                ):
+                    skipped += 1
+                    continue
+                meeting.enrichment_status = STATUS_RUNNING
+                meeting.enrichment_attempts = (meeting.enrichment_attempts or 0) + 1
+                item['subject'] = meeting.subject
+                item['attempt'] = meeting.enrichment_attempts
+                db.session.commit()
+                futures[executor.submit(_enrich_external, item)] = meeting.id
+            if not futures:
+                break
+            future = next(as_completed(futures))
+            meeting = db.session.get(
+                PrefetchedMeeting, futures.pop(future), populate_existing=True,
+            )
             if meeting is None:
+                skipped += 1
+                continue
+            if matching_blocklist_phrases(meeting.subject, get_meeting_blocklist()):
+                meeting.enrichment_status = STATUS_QUEUED
+                db.session.commit()
+                skipped += 1
                 continue
             try:
                 result = future.result()
@@ -384,13 +426,15 @@ def process_enrichment_job(payload: dict[str, Any]) -> dict[str, Any]:
                 meeting.enrichment_error = str(exc)[:2000]
                 failed += 1
             db.session.commit()
-            publish_progress({'phase': 'preparing', 'current': completed + failed,
+            publish_progress({'phase': 'preparing', 'current': completed + failed + skipped,
                               'total': len(work_items),
-                              'progress': 100 * (completed + failed) / max(len(work_items), 1),
+                              'progress': (
+                                  100 * (completed + failed + skipped) / max(len(work_items), 1)
+                              ),
                               'message': 'Preparing meeting evidence and milestone matches.'})
 
     return {'success': failed == 0, 'total': len(work_items), 'completed': completed,
-            'failed': failed,
+            'failed': failed, 'skipped': skipped,
             **({'error': 'Some meeting preparations failed. Inspect their recorded errors.'}
                if failed else {})}
 

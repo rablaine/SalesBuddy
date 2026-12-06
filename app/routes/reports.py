@@ -1037,6 +1037,7 @@ def report_activity_coverage():
             week_start,
             view_all=view_all,
             milestone_id=milestone_id,
+            show_hidden=request.args.get('hidden') == '1',
         )
     data['lens'] = lens
     data['scope'] = scope
@@ -1045,6 +1046,30 @@ def report_activity_coverage():
     from app.services.activity_enrichment import get_enrichment_status
     data['enrichment'] = get_enrichment_status()
     return render_template('report_activity_coverage.html', **data)
+
+
+@bp.route('/api/reports/activity-coverage/blocklist', methods=['GET', 'POST'])
+def api_activity_coverage_blocklist():
+    """Read or replace the persistent meeting-title blocklist."""
+    from app.services.activity_coverage import get_meeting_blocklist, save_meeting_blocklist
+
+    try:
+        if request.method == 'GET':
+            phrases = get_meeting_blocklist()
+        else:
+            data = request.get_json()
+            if not isinstance(data, dict) or 'phrases' not in data:
+                raise ValueError('Provide a list of blocked title phrases')
+            phrases = save_meeting_blocklist(data['phrases'])
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 400
+    except SQLAlchemyError:
+        db.session.rollback()
+        logger.exception('Could not access Activity Coverage meeting blocklist')
+        return jsonify({
+            'success': False, 'error': 'Could not save or read the meeting blocklist',
+        }), 500
+    return jsonify({'success': True, 'phrases': phrases})
 
 
 @bp.route(

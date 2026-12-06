@@ -192,8 +192,8 @@ def test_meeting_denominator_and_hva_distinctions(operational_data):
     add_meeting(data.customer, 'Prior fiscal year', fiscal_start - timedelta(days=1))
     widget = get_meeting_activity_coverage_widget(REFERENCE)
     assert widget['summary'] == {
-        'total': 6, 'logged': 3, 'ready': 1, 'needs_attention': 2,
-        'needs_customer': 1, 'needs_milestone': 1,
+        'total': 6, 'logged': 3, 'ready': 2, 'needs_attention': 1,
+        'needs_customer': 1, 'needs_milestone': 0,
         'hva_logged': 1, 'other_logged': 2, 'coverage_percent': 50,
     }
     assert {row['id'] for row in widget['queue']} == {

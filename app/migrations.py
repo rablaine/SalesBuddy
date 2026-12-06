@@ -438,6 +438,10 @@ def run_migrations(db):
     # End migrations
     # =========================================================================
     _migrate_task_customer_links(db)
+    _add_column_if_not_exists(
+        db, inspector, 'user_preferences', 'activity_coverage_blocklist',
+        "JSON NOT NULL DEFAULT '[]'",
+    )
 
     print("Database schema up to date.")
 

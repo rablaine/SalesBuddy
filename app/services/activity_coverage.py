@@ -25,6 +25,7 @@ from app.models import (
     MilestoneCoverageDraft,
     MsxTask,
     PrefetchedMeeting,
+    UserPreference,
     db,
 )
 from app.services.job_queue import job_handler
@@ -38,6 +39,46 @@ CUSTOMER_ENGAGEMENT = 861980000
 INTERNAL = 861980012
 _CATEGORY_VALUES = {item['value'] for item in TASK_CATEGORIES}
 _CATEGORY_NAMES = {item['value']: item['label'] for item in TASK_CATEGORIES}
+
+
+def normalize_meeting_blocklist(phrases: object) -> list[str]:
+    """Validate title phrases, trimming whitespace and case-insensitive duplicates."""
+    if not isinstance(phrases, list) or any(not isinstance(item, str) for item in phrases):
+        raise ValueError('Blocklist must be a list of text phrases')
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for phrase in phrases:
+        phrase = phrase.strip()
+        if phrase and phrase.casefold() not in seen:
+            normalized.append(phrase)
+            seen.add(phrase.casefold())
+    return normalized
+
+
+def get_meeting_blocklist() -> list[str]:
+    """Read fresh persisted phrases so queued workers observe edits from other sessions."""
+    row = db.session.query(UserPreference.activity_coverage_blocklist).order_by(
+        UserPreference.id,
+    ).first()
+    return normalize_meeting_blocklist(row[0]) if row else []
+
+
+def save_meeting_blocklist(phrases: object) -> list[str]:
+    """Persist the validated meeting-title blocklist without changing imported meetings."""
+    normalized = normalize_meeting_blocklist(phrases)
+    preference = UserPreference.query.first()
+    if preference is None:
+        preference = UserPreference()
+        db.session.add(preference)
+    preference.activity_coverage_blocklist = normalized
+    db.session.commit()
+    return normalized
+
+
+def matching_blocklist_phrases(subject: str, phrases: list[str]) -> list[str]:
+    """Match literal, case-insensitive substrings of the meeting title only."""
+    title = subject.casefold()
+    return [phrase for phrase in phrases if phrase.casefold() in title]
 
 
 def milestone_picker_order() -> tuple[Any, ...]:
@@ -445,6 +486,7 @@ def get_meeting_coverage_data(
     today = reference or date.today()
     fiscal_start, fiscal_end = fiscal_year_bounds(today)
     rows = []
+    blocklist = get_meeting_blocklist()
     query = (
         _meeting_coverage_query(today) if customer_ids is None
         else _meeting_coverage_query(today, customer_ids=customer_ids)
@@ -452,6 +494,8 @@ def get_meeting_coverage_data(
     for meeting in query.order_by(
         PrefetchedMeeting.start_time.asc(), PrefetchedMeeting.id.asc(),
     ).all():
+        if matching_blocklist_phrases(meeting.subject, blocklist):
+            continue
         task = _linked_task(meeting)
         rows.append({
             'id': meeting.id,
@@ -516,6 +560,8 @@ def get_report_data(
     week_start: date | None = None,
     view_all: bool = False,
     milestone_id: int | None = None,
+    *,
+    show_hidden: bool = False,
 ) -> dict[str, Any]:
     """Return weekly or full-fiscal-year meetings plus coverage totals."""
     today = date.today()
@@ -536,9 +582,24 @@ def get_report_data(
     if milestone_id:
         visible_query = visible_query.filter(PrefetchedMeeting.milestone_id == milestone_id)
     visible_rows = visible_query.order_by(PrefetchedMeeting.start_time.asc()).all()
+    blocklist = get_meeting_blocklist()
+    meetings = []
+    hidden_count = 0
+    for row in visible_rows:
+        matched_phrases = matching_blocklist_phrases(row.subject, blocklist)
+        if matched_phrases:
+            hidden_count += 1
+        if show_hidden or not matched_phrases:
+            meetings.append({
+                **_serialize_meeting(row),
+                'blocked_phrases': matched_phrases,
+            })
     coverage = get_meeting_coverage_data(today)
     return {
-        'meetings': [_serialize_meeting(row) for row in visible_rows],
+        'meetings': meetings,
+        'blocklist': blocklist,
+        'show_hidden': show_hidden,
+        'hidden_count': hidden_count,
         'view_all': view_all,
         'milestone_filter': db.session.get(Milestone, milestone_id) if milestone_id else None,
         'week_start': selected_start,
@@ -705,8 +766,12 @@ def get_milestone_coverage_data(
         .filter(PrefetchedMeeting.dismissed.is_(False))
         .all()
     )
+    blocklist = get_meeting_blocklist()
     for meeting in meeting_rows:
-        if _linked_task(meeting) is None:
+        if (
+            not matching_blocklist_phrases(meeting.subject, blocklist)
+            and _linked_task(meeting) is None
+        ):
             meetings_by_milestone[meeting.milestone_id].append(meeting)
     drafts_by_milestone = {
         draft.milestone_id: draft

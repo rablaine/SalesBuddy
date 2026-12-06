@@ -104,7 +104,8 @@
     var params = new URLSearchParams(window.location.search);
     var preferences = loadPreferences();
     var explicitLens = params.has('lens') || params.has('coverage');
-    var explicitMeetingView = params.has('view') || params.has('week') || params.has('milestone');
+    var explicitMeetingView = params.has('view') || params.has('week')
+        || params.has('milestone') || params.has('hidden');
     var currentLens = '{{ lens }}';
     var currentMeetingView = '{{ "full" if view_all|default(false) else "weekly" }}';
 
@@ -146,18 +147,18 @@
     <div class="coverage-inline is-wrap is-spread">
         <div class="coverage-inline">
         <div class="coverage-command-group coverage-view-toggle" aria-label="Activity coverage view">
-            <a class="coverage-command coverage-view-link{% if not view_all %} is-current{% endif %}" data-view="weekly" href="{{ url_for('reports.report_activity_coverage', week=week_start.isoformat()) }}">Weekly</a>
-            <a class="coverage-command coverage-view-link{% if view_all %} is-current{% endif %}" data-view="full" href="{{ url_for('reports.report_activity_coverage', view='all', week=week_start.isoformat()) }}">Full FY</a>
+            <a class="coverage-command coverage-view-link{% if not view_all %} is-current{% endif %}" data-view="weekly" href="{{ url_for('reports.report_activity_coverage', week=week_start.isoformat(), hidden='1' if show_hidden else None) }}">Weekly</a>
+            <a class="coverage-command coverage-view-link{% if view_all %} is-current{% endif %}" data-view="full" href="{{ url_for('reports.report_activity_coverage', view='all', week=week_start.isoformat(), hidden='1' if show_hidden else None) }}">Full FY</a>
         </div>
         {% if not view_all %}
         <div class="coverage-command-group" aria-label="Week navigation">
-            <a class="coverage-command is-text coverage-muted {% if not can_go_previous %}disabled{% endif %}" href="{{ url_for('reports.report_activity_coverage', week=previous_week.isoformat()) }}" title="Previous week" aria-label="Previous week" {% if not can_go_previous %}aria-disabled="true" tabindex="-1"{% endif %}>
+            <a class="coverage-command is-text coverage-muted {% if not can_go_previous %}disabled{% endif %}" href="{{ url_for('reports.report_activity_coverage', week=previous_week.isoformat(), hidden='1' if show_hidden else None) }}" title="Previous week" aria-label="Previous week" {% if not can_go_previous %}aria-disabled="true" tabindex="-1"{% endif %}>
                 <i class="bi bi-chevron-left"></i>
             </a>
             <span class="coverage-week">
                 {{ week_start.strftime('%b %d') }} - {{ week_end.strftime('%b %d') }}
             </span>
-            <a class="coverage-command is-text coverage-muted {% if not can_go_next %}disabled{% endif %}" href="{{ url_for('reports.report_activity_coverage', week=next_week.isoformat()) }}" title="Next week" aria-label="Next week" {% if not can_go_next %}aria-disabled="true" tabindex="-1"{% endif %}>
+            <a class="coverage-command is-text coverage-muted {% if not can_go_next %}disabled{% endif %}" href="{{ url_for('reports.report_activity_coverage', week=next_week.isoformat(), hidden='1' if show_hidden else None) }}" title="Next week" aria-label="Next week" {% if not can_go_next %}aria-disabled="true" tabindex="-1"{% endif %}>
                 <i class="bi bi-chevron-right"></i>
             </a>
         </div>
@@ -166,10 +167,18 @@
         {% endif %}
         {% if milestone_filter %}
         <span class="coverage-tag is-info"><i class="bi bi-funnel"></i> {{ milestone_filter.display_text }}</span>
-        <a class="coverage-caption-text" href="{{ url_for('reports.report_activity_coverage', view='all') }}">Clear</a>
+        <a class="coverage-caption-text" href="{{ url_for('reports.report_activity_coverage', view='all', hidden='1' if show_hidden else None) }}">Clear</a>
         {% endif %}
         </div>
         <div class="coverage-inline is-wrap">
+            <label class="coverage-choice coverage-caption-text">
+                <input type="checkbox" class="coverage-checkbox" id="showHiddenMeetings"{% if show_hidden %} checked{% endif %}>
+                Show hidden meetings ({{ hidden_count }})
+            </label>
+            <button type="button" class="coverage-command" id="editMeetingBlocklist"
+                    aria-expanded="false" aria-controls="meetingBlocklistPanel">
+                <i class="bi bi-eye-slash"></i> Blocklist ({{ blocklist|length }})
+            </button>
             <select class="coverage-select" id="coverageFilter" aria-label="Filter meetings">
                 <option value="all">All meetings</option>
                 <option value="open">Open</option>
@@ -190,6 +199,44 @@
         </div>
     </div>
 </div>
+<section class="coverage-blocklist-editor" id="meetingBlocklistPanel" data-sb-page-band
+         aria-label="Meeting blocklist" hidden>
+    <form id="meetingBlocklistForm">
+        <label class="coverage-label" for="meetingBlocklistPhrase">Block a title phrase</label>
+        <div class="coverage-inline coverage-blocklist-entry">
+            <input class="coverage-input" id="meetingBlocklistPhrase" type="text"
+                   placeholder="Enter a word or phrase" autocomplete="off"
+                   aria-describedby="meetingBlocklistHelp">
+            <button type="button" class="coverage-command" id="addMeetingBlocklistPhrase" disabled>
+                <i class="bi bi-plus-lg" aria-hidden="true"></i> Add
+            </button>
+        </div>
+        <div class="coverage-inline is-wrap coverage-subsection" id="meetingBlocklistTags"
+             role="list" aria-label="Blocked title phrases">
+            {% for phrase in blocklist %}
+            <span class="coverage-tag coverage-blocklist-tag" role="listitem">
+                <i class="bi bi-eye-slash" aria-hidden="true"></i>
+                <span>{{ phrase }}</span>
+                <button type="button" class="coverage-command is-text is-icon"
+                        data-remove-blocklist-phrase aria-label="Remove {{ phrase }}">
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+                <input type="hidden" name="blocked_phrase" value="{{ phrase }}">
+            </span>
+            {% endfor %}
+        </div>
+        <p class="coverage-hint" id="meetingBlocklistEmpty"{% if blocklist %} hidden{% endif %}>No blocked phrases yet. Add a phrase above to hide matching meetings.</p>
+        <p class="coverage-hint" id="meetingBlocklistHelp">
+            Matches any part of a meeting title, ignoring case. Hidden meetings stay imported,
+            but are excluded from coverage totals and automatic preparation.
+        </p>
+        <div class="coverage-inline">
+            <button type="submit" class="coverage-command is-primary" id="saveMeetingBlocklist">Save blocklist</button>
+            <button type="button" class="coverage-command" id="cancelMeetingBlocklist">Cancel</button>
+            <span class="coverage-hint" id="meetingBlocklistFeedback" role="status"></span>
+        </div>
+    </form>
+</section>
 {{ sync_progress('meeting-preparation', '#matchMilestonesButton', 'match-', true) }}
 {{ sync_progress('calendar-population', '#populationButton', 'population-', true) }}
 
@@ -209,7 +256,7 @@
         <span></span>
     </div>
     {% for meeting in meetings %}
-    <section class="meeting-row" data-meeting-id="{{ meeting.id }}" data-status="{{ meeting.status }}" data-enrichment="{{ meeting.enrichment_status or '' }}" data-coverage-history-key="meeting:{{ meeting.id }}">
+    <section class="meeting-row" data-meeting-id="{{ meeting.id }}" data-status="{{ meeting.status }}" data-enrichment="{{ meeting.enrichment_status or '' }}" data-blocked="{{ 'true' if meeting.blocked_phrases else 'false' }}" data-coverage-history-key="meeting:{{ meeting.id }}">
         <div class="meeting-summary meeting-columns" role="button" tabindex="0" aria-expanded="false" aria-controls="meeting-detail-{{ meeting.id }}">
             <i class="bi bi-chevron-right meeting-chevron coverage-muted coverage-caption-text"></i>
             <div class="meeting-date">
@@ -220,7 +267,10 @@
                 <div class="coverage-muted local-datetime" data-utc="{{ meeting.start_time.strftime('%Y-%m-%dT%H:%M:%SZ') }}" data-fmt="time"></div>
                 {% endif %}
             </div>
-            <div class="meeting-subject" title="{{ meeting.subject }}">{{ meeting.subject }}</div>
+            <div class="meeting-subject{% if meeting.blocked_phrases %} coverage-inline{% endif %}" title="{{ meeting.subject }}">
+                <span class="is-truncated is-growing">{{ meeting.subject }}</span>
+                {% if meeting.blocked_phrases %}<span class="coverage-tag coverage-muted"><i class="bi bi-eye-slash"></i> Hidden</span>{% endif %}
+            </div>
             <div class="meeting-customer coverage-muted" title="{{ meeting.customer.name if meeting.customer else 'No customer' }}">
                 {% if meeting.customer %}<i class="bi bi-building"></i>{{ meeting.customer.name }}{% else %}<span class="is-warning">No customer</span>{% endif %}
             </div>
@@ -263,6 +313,12 @@
         </div>
 
         <div class="meeting-detail" id="meeting-detail-{{ meeting.id }}">
+                {% if meeting.blocked_phrases %}
+                <p class="coverage-hint coverage-block">
+                    Hidden by blocklist: <strong>{{ meeting.blocked_phrases|join(', ') }}</strong>.
+                    Excluded from coverage and automatic preparation. You can still log an activity.
+                </p>
+                {% endif %}
                 <div class="coverage-inline is-wrap is-tight coverage-block coverage-caption-text coverage-muted">
                     <span >Attendees:</span>
                     {% for attendee in meeting.attendees %}
@@ -908,7 +964,8 @@ document.addEventListener('DOMContentLoaded', function() {
         return enqueueSave(form, state.version);
     }
 
-    function updateCoverageSummary(previousStatus) {
+    function updateCoverageSummary(previousStatus, isBlocked) {
+        if (isBlocked) return;
         var summary = document.querySelector('.coverage-summary');
         var logged = document.getElementById('coverageLogged');
         var ready = document.getElementById('coverageReady');
@@ -980,7 +1037,7 @@ document.addEventListener('DOMContentLoaded', function() {
             loggedDetail.appendChild(milestone);
         }
         form.replaceWith(loggedDetail);
-        updateCoverageSummary(previousStatus);
+        updateCoverageSummary(previousStatus, row.dataset.blocked === 'true');
         applyCoverageFilter();
     }
 
@@ -1101,6 +1158,140 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     var coverageFilter = document.getElementById('coverageFilter');
+    var blocklistPanel = document.getElementById('meetingBlocklistPanel');
+    var blocklistToggle = document.getElementById('editMeetingBlocklist');
+    var blocklistPhrase = document.getElementById('meetingBlocklistPhrase');
+    var blocklistTags = document.getElementById('meetingBlocklistTags');
+    var blocklistAdd = document.getElementById('addMeetingBlocklistPhrase');
+    var blocklistEmpty = document.getElementById('meetingBlocklistEmpty');
+    var blocklistFeedback = document.getElementById('meetingBlocklistFeedback');
+    var savedBlocklistPhrases = getBlocklistPhrases();
+    var showHiddenMeetings = document.getElementById('showHiddenMeetings');
+
+    function getBlocklistPhrases() {
+        return Array.from(blocklistTags.querySelectorAll('input[name="blocked_phrase"]'))
+            .map(function(input) { return input.value; });
+    }
+
+    function renderBlocklistPhrases(phrases) {
+        blocklistTags.replaceChildren();
+        phrases.forEach(function(phrase) {
+            var tag = document.createElement('span');
+            tag.className = 'coverage-tag coverage-blocklist-tag';
+            tag.setAttribute('role', 'listitem');
+            tag.innerHTML = '<i class="bi bi-eye-slash" aria-hidden="true"></i>';
+            var label = document.createElement('span');
+            label.textContent = phrase;
+            tag.appendChild(label);
+            var remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'coverage-command is-text is-icon';
+            remove.setAttribute('data-remove-blocklist-phrase', '');
+            remove.setAttribute('aria-label', 'Remove ' + phrase);
+            remove.innerHTML = '<i class="bi bi-x-lg" aria-hidden="true"></i>';
+            tag.appendChild(remove);
+            var input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = 'blocked_phrase';
+            input.value = phrase;
+            tag.appendChild(input);
+            blocklistTags.appendChild(tag);
+        });
+        blocklistEmpty.hidden = phrases.length > 0;
+    }
+
+    function addBlocklistPhrase() {
+        var phrase = blocklistPhrase.value.trim();
+        if (!phrase) return;
+        var phrases = getBlocklistPhrases();
+        if (phrases.some(function(item) { return item.toLowerCase() === phrase.toLowerCase(); })) {
+            blocklistFeedback.textContent = 'That phrase is already blocked.';
+        } else {
+            renderBlocklistPhrases(phrases.concat(phrase));
+            blocklistFeedback.textContent = '';
+        }
+        blocklistPhrase.value = '';
+        blocklistAdd.disabled = true;
+        blocklistPhrase.focus();
+    }
+
+    blocklistTags.addEventListener('click', function(event) {
+        var remove = event.target.closest('[data-remove-blocklist-phrase]');
+        if (!remove) return;
+        remove.closest('.coverage-blocklist-tag').remove();
+        blocklistEmpty.hidden = getBlocklistPhrases().length > 0;
+        blocklistFeedback.textContent = '';
+        blocklistPhrase.focus();
+    });
+    blocklistAdd.addEventListener('click', addBlocklistPhrase);
+    blocklistPhrase.addEventListener('input', function() {
+        blocklistAdd.disabled = !blocklistPhrase.value.trim();
+    });
+    blocklistPhrase.addEventListener('keydown', function(event) {
+        if (event.key === 'Enter' && !event.isComposing) {
+            event.preventDefault();
+            addBlocklistPhrase();
+        }
+    });
+
+    function flushPendingMeetingDrafts() {
+        return Promise.all(Array.from(document.querySelectorAll('.activity-form'))
+            .filter(function(form) {
+                var state = form._draftSaveState;
+                return state && state.savedVersion < state.version;
+            }).map(flushAutosave));
+    }
+
+    blocklistToggle.addEventListener('click', function() {
+        blocklistPanel.hidden = !blocklistPanel.hidden;
+        blocklistToggle.setAttribute('aria-expanded', String(!blocklistPanel.hidden));
+        if (!blocklistPanel.hidden) blocklistPhrase.focus();
+    });
+    document.getElementById('cancelMeetingBlocklist').addEventListener('click', function() {
+        renderBlocklistPhrases(savedBlocklistPhrases);
+        blocklistPhrase.value = '';
+        blocklistAdd.disabled = true;
+        blocklistFeedback.textContent = '';
+        blocklistPanel.hidden = true;
+        blocklistToggle.setAttribute('aria-expanded', 'false');
+        blocklistToggle.focus();
+    });
+    document.getElementById('meetingBlocklistForm').addEventListener('submit', function(event) {
+        event.preventDefault();
+        addBlocklistPhrase();
+        var phrases = getBlocklistPhrases();
+        var controls = event.currentTarget.querySelectorAll('button, input');
+        var feedback = document.getElementById('meetingBlocklistFeedback');
+        controls.forEach(function(control) { control.disabled = true; });
+        feedback.textContent = 'Saving...';
+        flushPendingMeetingDrafts().then(function() {
+            return requestJson('/api/reports/activity-coverage/blocklist', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ phrases: phrases }),
+            });
+        }).then(function() {
+            window.location.reload();
+        }).catch(function(error) {
+            controls.forEach(function(control) { control.disabled = false; });
+            blocklistAdd.disabled = !blocklistPhrase.value.trim();
+            feedback.textContent = 'Could not save';
+            SBActivityCoverage.reportError(error.message, error);
+        });
+    });
+    showHiddenMeetings.addEventListener('change', function() {
+        var target = new URL(window.location.href);
+        if (showHiddenMeetings.checked) target.searchParams.set('hidden', '1');
+        else target.searchParams.delete('hidden');
+        showHiddenMeetings.disabled = true;
+        flushPendingMeetingDrafts().then(function() {
+            window.location.assign(target.toString());
+        }).catch(function(error) {
+            showHiddenMeetings.checked = !showHiddenMeetings.checked;
+            showHiddenMeetings.disabled = false;
+            SBActivityCoverage.reportError(error.message, error);
+        });
+    });
     var savedFilter = window.activityCoveragePreferences.load().filter;
     if (Array.from(coverageFilter.options).some(function(option) { return option.value === savedFilter; })) {
         coverageFilter.value = savedFilter;
