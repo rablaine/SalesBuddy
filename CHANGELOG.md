@@ -8,7 +8,7 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
-## 12/6/2026
+## 12/6/2026 - 14ebcf49
 
 - Create Tasks/HVAs at the account level from the New Note and Activity Coverage pages when no Milestone is available yet.
 
