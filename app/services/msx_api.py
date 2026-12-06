@@ -2770,28 +2770,30 @@ def _ensure_task_milestone_team(milestone_id: str) -> Dict[str, Any]:
 
 
 def create_task(
-    milestone_id: str,
+    milestone_id: str | None,
     subject: str,
     task_category: int,
     duration_minutes: int = 60,
-    description: str = None,
-    due_date: str = None,
-    start_date: str = None,
+    description: str | None = None,
+    due_date: str | None = None,
+    start_date: str | None = None,
+    account_id: str | None = None,
 ) -> Dict[str, Any]:
     """
-    Create a task in MSX linked to a milestone.
+    Create a task in MSX linked to exactly one milestone or account.
 
     Successful creation also joins the milestone team when the local cache does
     not show membership. A join failure is reported without failing the task.
     
     Args:
-        milestone_id: The milestone GUID to link the task to.
+        milestone_id: The milestone GUID, or None for an account task.
         subject: Task subject/title.
         task_category: Numeric task category code.
         duration_minutes: Task duration (default 60).
         description: Optional task description.
         due_date: Optional scheduled end date/time.
         start_date: Optional scheduled start date/time.
+        account_id: Account GUID, mutually exclusive with milestone_id.
         
     Returns:
         Dict with:
@@ -2802,6 +2804,9 @@ def create_task(
         - team_warning: str if team membership could not be confirmed or saved
         - error: str if failed
     """
+    if bool(milestone_id) == bool(account_id):
+        return {"success": False, "error": "Select exactly one milestone or account."}
+
     # Get current user ID for task owner
     user_id = get_current_user_id()
     if not user_id:
@@ -2814,9 +2819,14 @@ def create_task(
             "msp_taskcategory": task_category,
             "scheduleddurationminutes": duration_minutes,
             "prioritycode": 1,  # Normal priority (0=Low, 1=Normal, 2=High)
-            "regardingobjectid_msp_engagementmilestone@odata.bind": f"/msp_engagementmilestones({milestone_id})",
             "ownerid@odata.bind": f"/systemusers({user_id})",
         }
+        if account_id:
+            task_data["regardingobjectid_account_task@odata.bind"] = f"/accounts({account_id})"
+        else:
+            task_data["regardingobjectid_msp_engagementmilestone@odata.bind"] = (
+                f"/msp_engagementmilestones({milestone_id})"
+            )
         
         if description:
             task_data["description"] = description
@@ -2843,7 +2853,7 @@ def create_task(
                 "success": True,
                 "task_id": task_id,
                 "task_url": build_task_url(task_id) if task_id else None,
-                **_ensure_task_milestone_team(milestone_id),
+                **(_ensure_task_milestone_team(milestone_id) if milestone_id else {}),
             }
             if not task_id:
                 result["warning"] = "Task created but could not extract ID from response."

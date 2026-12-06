@@ -195,6 +195,41 @@ class TestSyncFetchCompleteness:
 class TestTaskTeamMembership:
     """Task creation keeps the local and remote milestone team in sync."""
 
+    def test_account_task_uses_verified_binding_without_joining_a_milestone(self):
+        """Account tasks keep HVA fields and ownership but do not join milestone teams."""
+        from app.services.msx_api import create_task
+
+        account_id = 'aabbccdd-1111-2222-3333-444455556666'
+        response = MagicMock(status_code=204)
+        response.headers = {
+            'OData-EntityId': 'https://example.test/tasks(11111111-2222-3333-4444-555555555555)',
+        }
+        with (
+            patch('app.services.msx_api.get_current_user_id', return_value='current-user'),
+            patch('app.services.msx_api._msx_request', return_value=response) as request,
+            patch('app.services.msx_api._ensure_task_milestone_team') as join,
+        ):
+            result = create_task(None, 'Account workshop', 861980004, account_id=account_id)
+
+        assert result['success'] is True
+        payload = request.call_args.kwargs['json_data']
+        assert payload['regardingobjectid_account_task@odata.bind'] == f'/accounts({account_id})'
+        assert 'regardingobjectid_msp_engagementmilestone@odata.bind' not in payload
+        assert payload['msp_taskcategory'] == 861980004
+        assert payload['ownerid@odata.bind'] == '/systemusers(current-user)'
+        join.assert_not_called()
+
+    @pytest.mark.parametrize('milestone,account', [(None, None), ('milestone', 'account')])
+    def test_task_requires_exactly_one_regarding_target(self, milestone, account):
+        """Invalid regarding combinations fail before authentication or remote creation."""
+        from app.services.msx_api import create_task
+
+        with patch('app.services.msx_api._msx_request') as request:
+            result = create_task(milestone, 'Task', 861980004, account_id=account)
+        assert result['success'] is False
+        assert result['error']
+        request.assert_not_called()
+
     @pytest.mark.parametrize('category', [861980004, 861980012])
     @pytest.mark.parametrize('on_team', [False, True])
     def test_create_task_joins_only_when_not_cached_on_team(self, db_session, category, on_team):
@@ -674,6 +709,52 @@ class TestMsxRoutes:
         assert response.status_code == 400
         data = response.get_json()
         assert 'milestone_id' in data['error'] or 'required' in data['error']
+
+    def test_create_account_task_is_saved_and_completed(self, client, sample_customer):
+        """The shared endpoint saves account attribution without needing any milestone."""
+        account_id = 'aabbccdd-1111-2222-3333-444455556666'
+        customer = db.session.get(Customer, sample_customer.id)
+        customer.tpid_url = f'https://example.test/?id={account_id}'
+        db.session.commit()
+        with (
+            patch('app.routes.msx.create_task', return_value={
+                'success': True, 'task_id': 'account-task', 'task_url': 'https://example.test/task',
+            }) as create,
+            patch('app.routes.msx.close_msx_task', return_value={'success': True}) as close,
+        ):
+            response = client.post('/api/msx/tasks', json={
+                'customer_id': sample_customer.id, 'subject': 'Account workshop',
+                'task_category': 861980004, 'complete_on_create': True,
+            })
+        assert response.status_code == 200
+        assert response.json['completed'] is True
+        assert create.call_args.kwargs['account_id'] == account_id
+        assert create.call_args.kwargs['milestone_id'] is None
+        close.assert_called_once_with('account-task')
+        task = MsxTask.query.filter_by(msx_task_id='account-task').one()
+        assert task.customer_id == sample_customer.id
+        assert task.milestone_id is None
+        assert task.msx_regarding_type == 'account'
+        assert task.msx_regarding_id == account_id
+        assert task.actual_end is not None
+        assert task.statecode == 1
+
+    def test_account_task_requires_a_linked_customer(self, client, sample_customer):
+        """Unknown customers, missing links and ambiguous targets never call MSX."""
+        db.session.get(Customer, sample_customer.id).tpid_url = None
+        db.session.commit()
+        with patch('app.routes.msx.create_task') as create:
+            for target in (
+                {'customer_id': sample_customer.id},
+                {'customer_id': 999999},
+                {'customer_id': sample_customer.id, 'milestone_id': 'milestone'},
+            ):
+                response = client.post('/api/msx/tasks', json={
+                    **target, 'subject': 'Task', 'task_category': 861980004,
+                })
+                assert response.status_code in (400, 404)
+                assert response.json['error']
+        create.assert_not_called()
     
     @patch('app.routes.msx.close_msx_task')
     @patch('app.routes.msx.create_task')

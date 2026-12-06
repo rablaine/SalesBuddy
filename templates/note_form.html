@@ -459,11 +459,11 @@
                             {% endif %}
                         </div>
                         
-                        <!-- Task Creation Section (appears when milestone selected) -->
+                        <!-- Task creation is available for customer notes. -->
                         <div id="task_creation_section" class="sb-nf-mt-3" style="display: none;">
                             <div class="sb-nf-card sb-nf-border-primary">
                                 <div class="sb-nf-card-header sb-nf-bg-primary sb-nf-text-white sb-nf-py-2 sb-nf-d-flex sb-nf-justify-content-between sb-nf-align-items-center">
-                                    <span><i class="bi bi-plus-circle sb-nf-me-1"></i> Create Task on Milestone</span>
+                                    <span><i class="bi bi-plus-circle sb-nf-me-1"></i> Create Task in MSX</span>
                                     <button type="button" class="sb-nf-btn-close sb-nf-btn-close-white sb-nf-btn-sm" aria-label="Dismiss" onclick="dismissTaskSection()"></button>
                                 </div>
                                 <div class="sb-nf-card-body">
@@ -4723,6 +4723,7 @@ async function loadMilestonesForCustomer(customerId, manualRefresh = false) {
     const requestVersion = ++milestoneRequestVersion;
     const sameCustomer = customerId === loadedMilestoneCustomerId;
     currentCustomerId = customerId;
+    updateTaskCreationSection();
     clearTimeout(milestoneResetTimer);
     milestoneLoadPending = false;
     setMilestoneRefreshState('idle');
@@ -4935,9 +4936,9 @@ window._preselectMilestoneId = {{ preselect_milestone_id|default('null', true)|t
 var _milestoneCustomerEl = document.getElementById('customer_id');
 if (_milestoneCustomerEl) {
 _milestoneCustomerEl.addEventListener('change', function() {
+    selectedMilestones = [];
+    renderSelectedMilestones();
     loadMilestonesForCustomer(this.value);
-    // Clear selected milestone when customer changes
-    removeMilestone();
     // Show/hide contacts button
     var contactsBtn = document.getElementById('contactsFlyoutBtn');
     if (contactsBtn) contactsBtn.style.display = this.value ? '' : 'none';
@@ -5120,17 +5121,7 @@ function selectMilestone(milestone) {
     selectedMilestones.push(milestone);
     renderSelectedMilestones();
 
-    // Show task creation section
-    taskCreationSection.style.display = 'block';
-
-    // Default due date to the day after the call date
-    const dueDateInput = document.getElementById('task_due_date');
-    if (dueDateInput && !dueDateInput.value) {
-        const callDateInput = document.getElementById('call_date');
-        const base = callDateInput && callDateInput.value ? new Date(callDateInput.value + 'T00:00:00') : new Date();
-        base.setDate(base.getDate() + 1);
-        dueDateInput.value = base.toISOString().split('T')[0];
-    }
+    updateTaskCreationSection();
 
     // Pre-fill task fields from meeting import suggestion (if available)
     applyPendingTaskSuggestion();
@@ -5215,29 +5206,40 @@ function renderSelectedMilestones() {
 function removeMilestone(msxId) {
     selectedMilestones = selectedMilestones.filter(m => m.id !== msxId);
     renderSelectedMilestones();
-    if (selectedMilestones.length === 0) {
-        taskCreationSection.style.display = 'none';
-        clearCreatedTask();
-    }
+    updateTaskCreationSection();
     try { saveDraft(); } catch(e) { console.error('saveDraft error on milestone remove:', e); }
 }
 
 // ===== MSX TASK CREATION =====
+function updateTaskCreationSection() {
+    if (!taskCreationSection) return;
+    const customerId = document.getElementById('customer_id')?.value;
+    taskCreationSection.style.display = customerId ? 'block' : 'none';
+    const dueDateInput = document.getElementById('task_due_date');
+    if (customerId && dueDateInput && !dueDateInput.value) {
+        const callDate = document.getElementById('call_date')?.value;
+        const base = callDate ? new Date(callDate + 'T00:00:00') : new Date();
+        base.setDate(base.getDate() + 1);
+        dueDateInput.value = base.toISOString().split('T')[0];
+    }
+    applyPendingTaskSuggestion();
+}
+
 function createTaskInMSX() {
     if (taskOutcome) {
         showTaskError('Task creation outcome is unknown. Check MSX before another attempt.');
         return Promise.resolve();
     }
-    // Only create the task on the first milestone attached to the note
-    const milestoneId = selectedMilestones.length > 0 ? selectedMilestones[0].id : null;
+    const customerId = document.getElementById('customer_id')?.value;
+    const milestoneId = selectedMilestones[0]?.id || null;
     const subject = document.getElementById('task_subject').value.trim();
     const category = document.getElementById('task_category').value;
     const description = document.getElementById('task_description').value.trim();
     const dueDate = document.getElementById('task_due_date').value;
     
     // Validation
-    if (!milestoneId) {
-        showTaskError('No milestone selected');
+    if (!customerId) {
+        showTaskError('Select a customer before creating a task');
         return;
     }
     if (!subject) {
@@ -5272,6 +5274,7 @@ function createTaskInMSX() {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
             milestone_id: milestoneId,
+            customer_id: milestoneId ? null : customerId,
             subject: subject,
             task_category: parseInt(category),
             description: description || null,
@@ -5305,6 +5308,8 @@ function createTaskInMSX() {
             
             saveDraft();
             if (result.team_warning) alert(result.team_warning);
+            if (result.storage_warning) alert(result.storage_warning);
+            if (result.completion_warning) alert(result.completion_warning);
         } else {
             taskOutcome = 'unknown';
             btn.disabled = true;
@@ -6242,6 +6247,7 @@ function restoreDraft() {
             savedMilestones.forEach(m => selectMilestone(m));
         }
         if (typeof renderSelectedMilestones === 'function') renderSelectedMilestones();
+        if (typeof updateTaskCreationSection === 'function') updateTaskCreationSection();
         
         // Restore pending task suggestion (from meeting import, before milestone selected)
         pendingTaskSuggestion = draft.pendingTaskSuggestion || null;
@@ -6535,16 +6541,16 @@ document.getElementById('noteForm').addEventListener('submit', async function(e)
     const taskCategory = taskCategoryEl ? taskCategoryEl.value : '';
     const createdTaskIdEl = document.getElementById('created_task_id');
     const createdTaskId = createdTaskIdEl ? createdTaskIdEl.value.trim() : '';
-    const milestoneId = selectedMilestones.length > 0 ? selectedMilestones[0].id : null;
+    const taskCustomerId = document.getElementById('customer_id')?.value;
     if (taskOutcome) throw new Error('Task creation outcome is unknown. Check MSX before retrying.');
     
-    if (milestoneId && taskSubject && taskCategory && !createdTaskId) {
+    if (taskCustomerId && taskSubject && taskCategory && !createdTaskId) {
         // Task fields are filled but task hasn't been created yet - create it now
         submitButton.innerHTML = '<span class="sb-nf-spinner-border sb-nf-spinner-border-sm sb-nf-me-2"></span>Creating task...';
         
         await createTaskInMSX();
         if (!document.getElementById('created_task_id').value) {
-            throw new Error('The milestone task was not confirmed. Review its status before saving.');
+            throw new Error('The MSX task was not confirmed. Review its status before saving.');
         }
     }
     
@@ -6715,10 +6721,10 @@ var _lastMeetingContext = null;
 var _prefetchMeetingsPromise = null;
 var _prefetchDate = null;  // The date the prefetch was issued for
 
-// Apply pending task suggestion to task fields if milestones are already selected
+// Apply a meeting suggestion when the note has a customer.
 function applyPendingTaskSuggestion() {
     if (typeof pendingTaskSuggestion === 'undefined' || !pendingTaskSuggestion) return;
-    if (!selectedMilestones || selectedMilestones.length === 0) return;
+    if (!document.getElementById('customer_id')?.value) return;
     var taskSubjectEl = document.getElementById('task_subject');
     var taskDescEl = document.getElementById('task_description');
     if (taskSubjectEl && !taskSubjectEl.value && pendingTaskSuggestion.subject) {

@@ -704,12 +704,12 @@ def test_meeting_lens_can_filter_by_milestone(app, client, coverage_data):
 
 
 def test_report_status_and_defaults(app, coverage_data):
-    """Matched meeting starts ready only after milestone selection."""
+    """Matched meetings can create on account before selecting a milestone."""
     with app.app_context():
         report = activity_coverage.get_report_data()
         row = next(item for item in report['meetings']
                    if item['id'] == coverage_data['meeting_id'])
-        assert row['status'] == 'needs_milestone'
+        assert row['status'] == 'ready'
         assert row['draft_task_category'] == 861980004
         assert row['draft_duration_minutes'] == 45
         assert 'Customer Person' in row['draft_description']
@@ -792,6 +792,7 @@ def test_create_activity_endpoint_returns_inline_render_fields(
         subject='Created inline activity',
         task_category_name='Architecture Design Session',
         milestone=SimpleNamespace(display_text='Deploy Fabric'),
+        related_display_text='Deploy Fabric',
     )
     def create_with_warning(meeting_id, warnings=None):
         """Return the created task with any non-blocking membership warning."""
@@ -869,7 +870,7 @@ def test_link_existing_activity(app, client, coverage_data):
         db.session.commit()
 
 
-def test_unlinked_owned_task_needs_a_local_milestone_before_linking(
+def test_unlinked_owned_task_needs_a_local_customer_before_linking(
     app, client, coverage_data,
 ):
     """Owner-wide imports stay visible in HVAs without breaking meeting candidate/link flows."""
@@ -884,9 +885,89 @@ def test_unlinked_owned_task_needs_a_local_milestone_before_linking(
         row = next(item for item in report['meetings']
                    if item['id'] == coverage_data['meeting_id'])
         assert task.id not in {candidate['id'] for candidate in row['candidate_tasks']}
-        with pytest.raises(ValueError, match='locally synced milestone'):
+        with pytest.raises(ValueError, match='locally synced customer'):
             activity_coverage.link_existing_activity(coverage_data['meeting_id'], task.id)
         assert task.meeting_id is None
+
+
+def test_account_meeting_activity_is_completed_idempotent_and_rendered(
+    app, client, coverage_data,
+):
+    """Account activities use saved meeting fields and remain logged without a milestone."""
+    with app.app_context():
+        customer = db.session.get(Customer, coverage_data['customer_id'])
+        account_id = 'aabbccdd-1111-2222-3333-444455556666'
+        customer.tpid_url = f'https://example.test/?id={account_id}'
+        activity_coverage.update_meeting_draft(coverage_data['meeting_id'], {
+            'customer_id': customer.id, 'milestone_id': None,
+            'subject': 'Account workshop', 'description': 'Architecture review',
+            'task_category': 861980004, 'duration_minutes': 45,
+        })
+        report = client.get('/reports/activity-coverage?view=all')
+        soup = BeautifulSoup(report.data, 'html.parser')
+        form = soup.select_one(f'.activity-form[data-id="{coverage_data["meeting_id"]}"]')
+        assert form.select_one('.milestone-select option[selected]')['value'] == 'account'
+        assert not form.select_one('.create-activity').has_attr('disabled')
+        with (
+            patch('app.services.msx_api.create_task', return_value={
+                'success': True, 'task_id': 'account-meeting-task',
+                'task_url': 'https://example.test/account-task',
+            }) as create,
+            patch('app.services.msx_api.close_task', return_value={'success': True}),
+        ):
+            first = client.post(
+                f'/api/reports/activity-coverage/meetings/{coverage_data["meeting_id"]}/create'
+            )
+            second = client.post(
+                f'/api/reports/activity-coverage/meetings/{coverage_data["meeting_id"]}/create'
+            )
+        assert first.status_code == second.status_code == 200
+        assert first.json['task_id'] == second.json['task_id']
+        assert first.json['milestone'] == 'Account: Coverage Customer'
+        assert create.call_count == 1
+        assert create.call_args.kwargs['account_id'] == account_id
+        assert create.call_args.kwargs['milestone_id'] is None
+        task = db.session.get(MsxTask, first.json['task_id'])
+        assert task.customer_id == customer.id
+        assert task.milestone_id is None
+        assert task.statecode == 1
+        assert 'Account: Coverage Customer' in client.get(
+            '/reports/activity-coverage?view=all'
+        ).get_data(as_text=True)
+
+
+def test_account_meeting_creation_requires_customer_link(app, coverage_data):
+    """A local customer without an MSX account cannot accidentally create an orphan task."""
+    with app.app_context(), patch('app.services.msx_api.create_task') as create:
+        with pytest.raises(ValueError, match='Link this customer'):
+            activity_coverage.create_meeting_activity(coverage_data['meeting_id'])
+        create.assert_not_called()
+
+
+@pytest.mark.parametrize('same_subject', [True, False])
+def test_account_task_reconciliation_requires_confident_match(
+    app, coverage_data, same_subject,
+):
+    """Account scope alone cannot equate every meeting and task sharing a date."""
+    with app.app_context():
+        meeting = db.session.get(PrefetchedMeeting, coverage_data['meeting_id'])
+        task = MsxTask(
+            msx_task_id='account-reconcile-task', customer_id=meeting.customer_id,
+            subject=meeting.subject if same_subject else 'Unrelated budget review',
+            task_category=861980004, is_hva=True, due_date=meeting.start_time,
+            msx_regarding_type='account',
+        )
+        db.session.add(task)
+        db.session.commit()
+        candidates = activity_coverage._candidate_tasks(meeting)
+        assert task.id in {candidate['id'] for candidate in candidates}
+        result = activity_coverage.reconcile_existing_activities()
+        assert result['linked'] == int(same_subject)
+        assert task.meeting_id == (meeting.id if same_subject else None)
+        if not same_subject:
+            linked = activity_coverage.link_existing_activity(meeting.id, task.id)
+            assert linked.meeting_id == meeting.id
+        assert meeting.milestone_id is None
 
 
 def test_link_activity_endpoint_returns_inline_render_fields(
@@ -1845,7 +1926,7 @@ def test_report_separates_selected_values_from_picker_search(
     assert 'milestone-picker-selected' in html
     assert 'separateSelection: true' in html
     assert 'Search to change customer...' in html
-    assert 'Search to change milestone...' in html
+    assert 'Search to change destination...' in html
     assert 'value="Deploy Fabric"' not in html
 
 
@@ -1865,7 +1946,7 @@ def test_meeting_drafts_autosave_without_manual_enrich_or_save(
     assert "row.querySelector('.meeting-customer')" in html
     assert "row.querySelector('.meeting-milestone')" in html
     assert 'aria-label="Clear selected customer"' in html
-    assert 'aria-label="Clear selected milestone"' in html
+    assert 'aria-label="Use customer account"' in html
     assert "select.dispatchEvent(new Event('change', { bubbles: true }))" in html
     assert 'save-draft' not in html
     assert 'enrich-draft' not in html

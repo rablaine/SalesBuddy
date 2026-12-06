@@ -1311,6 +1311,15 @@ def _sync_all_tasks() -> Generator[
             ms.msx_milestone_id.lower(): ms.id
             for ms in Milestone.query.filter(Milestone.msx_milestone_id.isnot(None)).all()
         }
+        milestone_customers = dict(
+            db.session.query(Milestone.id, Milestone.customer_id).all()
+        )
+        account_customers = {
+            account_id.lower(): customer.id
+            for customer in Customer.query.all()
+            for account_id in [extract_account_id_from_url(customer.tpid_url)]
+            if account_id
+        }
         existing_tasks_map = {
             task.msx_task_id: task for task in MsxTask.query.all() if task.msx_task_id
         }
@@ -1343,6 +1352,11 @@ def _sync_all_tasks() -> Generator[
             stored.statuscode = remote.get("statuscode")
             stored.msx_task_url = remote.get("task_url") or stored.msx_task_url
             stored.milestone_id = ms_id_map.get(regarding_id)
+            stored.customer_id = (
+                account_customers.get(regarding_id)
+                if remote.get("regarding_type") == "account"
+                else milestone_customers.get(stored.milestone_id)
+            )
             stored.is_current_owner = True
             stored.msx_regarding_id = regarding_id or None
             stored.msx_regarding_type = remote.get("regarding_type")
@@ -1476,6 +1490,7 @@ def _sync_customer_tasks(
 
         stored = existing_tasks_map[task_id]
         stored.is_current_owner = True
+        stored.customer_id = customer.id
         stored.msx_regarding_id = milestone_msx_id or None
         stored.msx_regarding_type = t.get("regarding_type")
         stored.msx_regarding_name = t.get("regarding_name")

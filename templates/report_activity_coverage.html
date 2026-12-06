@@ -224,8 +224,8 @@
             <div class="meeting-customer coverage-muted" title="{{ meeting.customer.name if meeting.customer else 'No customer' }}">
                 {% if meeting.customer %}<i class="bi bi-building"></i>{{ meeting.customer.name }}{% else %}<span class="is-warning">No customer</span>{% endif %}
             </div>
-            <div class="meeting-milestone coverage-muted" title="{{ meeting.activity.milestone.display_text if meeting.activity else (meeting.selected_milestone.display_text if meeting.selected_milestone else 'No milestone') }}">
-                {% if meeting.activity %}{{ meeting.activity.milestone.display_text }}{% elif meeting.selected_milestone %}{{ meeting.selected_milestone.display_text }}{% else %}<span class="is-warning">No milestone</span>{% endif %}
+            <div class="meeting-milestone coverage-muted" title="{{ meeting.activity.related_display_text if meeting.activity else (meeting.selected_milestone.display_text if meeting.selected_milestone else 'Create on account') }}">
+                {% if meeting.activity %}{{ meeting.activity.related_display_text }}{% elif meeting.selected_milestone %}{{ meeting.selected_milestone.display_text }}{% elif meeting.customer_id %}Create on account{% else %}<span class="is-warning">Select customer</span>{% endif %}
             </div>
             <div class="meeting-status coverage-caption-text is-nowrap">
                 <span class="meeting-status-primary">
@@ -276,7 +276,7 @@
                     <i class="bi bi-check-circle-fill is-success"></i>
                     <strong>{{ meeting.activity.subject }}</strong>
                     <span class="coverage-tag coverage-muted">{{ meeting.activity.task_category_name }}</span>
-                    <span class="coverage-muted coverage-caption-text">{{ meeting.activity.milestone.display_text }}</span>
+                    <span class="coverage-muted coverage-caption-text">{{ meeting.activity.related_display_text }}</span>
                 </div>
                 {% else %}
                 <form class="activity-form" data-id="{{ meeting.id }}">
@@ -297,17 +297,18 @@
                             </div>
                         </div>
                         <div>
-                            <label class="coverage-label coverage-caption-text" for="milestone-search-{{ meeting.id }}">Milestone</label>
+                            <label class="coverage-label coverage-caption-text" for="milestone-search-{{ meeting.id }}">Create on</label>
                             <div class="coverage-picker">
                             <select class="is-hidden milestone-select" id="milestone-{{ meeting.id }}" name="milestone_id">
-                                <option value="">Select milestone</option>
+                                <option value="">Select destination</option>
+                                <option value="account" data-label="Create on account" {% if not meeting.milestone_id %}selected{% endif %}>Create on account</option>
                                 {% for milestone in meeting.milestones %}
                                 <option value="{{ milestone.id }}" data-label="{{ milestone.display_text }}" data-number="{{ milestone.milestone_number or '' }}" data-opportunity="{{ milestone.opportunity.name if milestone.opportunity else (milestone.opportunity_name or '') }}" data-workload="{{ milestone.workload or '' }}" data-status="{{ milestone.msx_status or '' }}" data-on-team="{{ 'true' if milestone.on_my_team else 'false' }}" {% if milestone.id == meeting.milestone_id %}selected{% endif %}>{{ milestone.display_text }}</option>
                                 {% endfor %}
                             </select>
                             <button class="coverage-picker-selected milestone-picker-selected" type="button" hidden></button>
-                            <button class="coverage-picker-clear" type="button" aria-label="Clear selected milestone" title="Clear selected milestone"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
-                            <input class="coverage-input coverage-picker-input milestone-picker-input" id="milestone-search-{{ meeting.id }}" type="search" autocomplete="off" placeholder="Search milestones..." value="" {% if not meeting.customer_id %}disabled{% endif %}>
+                            <button class="coverage-picker-clear" type="button" aria-label="Use customer account" title="Use customer account"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                            <input class="coverage-input coverage-picker-input milestone-picker-input" id="milestone-search-{{ meeting.id }}" type="search" autocomplete="off" placeholder="Account or milestone..." value="" {% if not meeting.customer_id %}disabled{% endif %}>
                             <div class="coverage-options coverage-picker-results milestone-picker-results"></div>
                             </div>
                         </div>
@@ -360,7 +361,7 @@
                             <input class="coverage-input coverage-picker-input candidate-picker-input" id="candidate-search-{{ meeting.id }}" type="search" autocomplete="off" placeholder="Search existing activities..." value="{{ meeting.candidate_tasks[0].subject }} · Activity date {{ meeting.candidate_tasks[0].activity_date }}">
                             <div class="coverage-options coverage-picker-results candidate-picker-results"></div>
                             </div>
-                            <div class="coverage-hint">Same customer and activity date as this meeting. Linking uses the activity's milestone.</div>
+                            <div class="coverage-hint">Same customer and activity date as this meeting. Linking uses the activity's account or milestone.</div>
                         </div>
                         <button class="coverage-command is-success link-activity" type="button"><i class="bi bi-link-45deg"></i> Link Existing</button>
                     </div>
@@ -369,7 +370,7 @@
                         <span class="draft-save-status coverage-caption-text coverage-muted" role="status" aria-live="polite">
                             <i class="bi bi-check-circle"></i><span>Saved</span>
                         </span>
-                        <button class="coverage-command is-primary create-activity" type="button" {% if not meeting.milestone_id %}disabled{% endif %}><i class="bi bi-plus-circle"></i> Create Activity</button>
+                        <button class="coverage-command is-primary create-activity" type="button" {% if not meeting.customer_id %}disabled{% endif %}><i class="bi bi-plus-circle"></i> Create Activity</button>
                     </div>
                 </form>
                 {% endif %}
@@ -481,7 +482,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 ? (selected.dataset.label || selected.textContent.trim())
                 : '';
             if (!config.separateSelection && selectedLabel && input.value !== selectedLabel) {
-                select.value = '';
+                select.value = config.clearValue || '';
                 select.dispatchEvent(new Event('change', { bubbles: true }));
             }
             activeIndex = -1;
@@ -514,7 +515,7 @@ document.addEventListener('DOMContentLoaded', function() {
             var clearButton = selection.nextElementSibling;
             clearButton.addEventListener('click', function(event) {
                 event.stopPropagation();
-                select.value = '';
+                select.value = config.clearValue || '';
                 input.value = '';
                 updateSelection();
                 close();
@@ -524,7 +525,7 @@ document.addEventListener('DOMContentLoaded', function() {
         updateSelection();
         return {
             clear: function(placeholder) {
-                select.value = '';
+                select.value = config.clearValue || '';
                 input.value = '';
                 config.emptyPlaceholder = placeholder;
                 updateSelection();
@@ -550,11 +551,12 @@ document.addEventListener('DOMContentLoaded', function() {
             milestoneInput,
             form.querySelector('.milestone-picker-results'),
             {
-                emptyText: 'No milestones found',
+                emptyText: 'No destinations found',
                 separateSelection: true,
-                selectionName: 'milestone',
-                emptyPlaceholder: 'Search milestones...',
-                changePlaceholder: 'Search to change milestone...',
+                selectionName: 'destination',
+                clearValue: 'account',
+                emptyPlaceholder: 'Account or milestone...',
+                changePlaceholder: 'Search to change destination...',
                 searchText: function(option) {
                     return [option.dataset.label, option.dataset.number,
                         option.dataset.opportunity, option.dataset.workload].join(' ');
@@ -773,7 +775,7 @@ document.addEventListener('DOMContentLoaded', function() {
         var data = new FormData(form);
         return {
             customer_id: data.get('customer_id'),
-            milestone_id: data.get('milestone_id'),
+            milestone_id: data.get('milestone_id') === 'account' ? null : data.get('milestone_id'),
             task_category: data.get('task_category'),
             duration_minutes: data.get('duration_minutes'),
             subject: data.get('subject'),
@@ -843,14 +845,13 @@ document.addEventListener('DOMContentLoaded', function() {
         );
         updateSummaryValue(
             row.querySelector('.meeting-milestone'),
-            milestoneOption && milestoneOption.value ? milestoneOption.dataset.label : '',
+            milestoneOption && milestoneOption.value
+                ? milestoneOption.dataset.label : (payload.customer_id ? 'Create on account' : ''),
             '',
-            'No milestone'
+            'Select customer'
         );
         if (row.dataset.status === 'logged') return;
-        var status = payload.customer_id
-            ? (payload.milestone_id ? 'ready' : 'needs_milestone')
-            : 'needs_customer';
+        var status = payload.customer_id ? 'ready' : 'needs_customer';
         var statusPrimary = row.querySelector('.meeting-status-primary');
         statusPrimary.innerHTML = '';
         var dot = document.createElement('span');
@@ -1021,10 +1022,11 @@ document.addEventListener('DOMContentLoaded', function() {
             var milestoneSelect = form.querySelector('.milestone-select');
             var milestoneInput = form.querySelector('.milestone-picker-input');
             var createButton = form.querySelector('.create-activity');
-            milestoneSelect.innerHTML = '<option value="">Select milestone</option>';
-            form._milestonePicker.clear('Search milestones...');
+            milestoneSelect.innerHTML = '<option value="">Select destination</option>' +
+                '<option value="account" data-label="Create on account">Create on account</option>';
+            form._milestonePicker.clear('Account or milestone...');
             milestoneInput.disabled = !select.value;
-            createButton.disabled = true;
+            createButton.disabled = !select.value;
             queueAutosave(form, 0);
             if (!select.value) return;
             milestoneInput.placeholder = 'Loading milestones...';
@@ -1044,7 +1046,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     });
                     milestoneInput.placeholder = data.milestones.length
                         ? 'Search ' + data.milestones.length + ' milestones...'
-                        : 'No milestones available';
+                        : 'Create on account';
                 }).catch(function(error) {
                     milestoneInput.placeholder = 'Could not load milestones';
                     alert(error.message);
@@ -1054,7 +1056,8 @@ document.addEventListener('DOMContentLoaded', function() {
     document.querySelectorAll('.milestone-select').forEach(function(select) {
         select.addEventListener('change', function() {
             var form = select.closest('form');
-            form.querySelector('.create-activity').disabled = !select.value;
+            form.querySelector('.create-activity').disabled =
+                !form.querySelector('.customer-select').value;
             queueAutosave(form, 0);
         });
     });
