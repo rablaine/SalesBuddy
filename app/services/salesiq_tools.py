@@ -1390,10 +1390,16 @@ def report_hvas(
                 'type': 'string',
                 'description': 'Any date in the requested week, YYYY-MM-DD.',
             },
+            'show_hidden': {
+                'type': 'boolean',
+                'description': (
+                    'Include blocklisted meetings, still excluded from coverage totals.'
+                ),
+            },
         },
     },
 )
-def report_activity_coverage(week: str | None = None) -> dict:
+def report_activity_coverage(week: str | None = None, show_hidden: bool = False) -> dict:
     """Return meeting coverage plus active milestones needing current-FY HVA."""
     from app.services.activity_coverage import (
         get_milestone_coverage_data,
@@ -1405,16 +1411,21 @@ def report_activity_coverage(week: str | None = None) -> dict:
         week_start = normalize_week_start(week) if week else None
     except ValueError:
         return {'error': 'week must use YYYY-MM-DD format'}
-    data = get_report_data(week_start)
+    data = get_report_data(week_start, show_hidden=show_hidden)
     milestone_data = get_milestone_coverage_data()
     return {
-        'url': f'{_BASE}/reports/activity-coverage?week={data["week_start"].isoformat()}',
+        'url': (
+            f'{_BASE}/reports/activity-coverage?week={data["week_start"].isoformat()}'
+            + ('&hidden=1' if show_hidden else '')
+        ),
         'milestone_url': f'{_BASE}/reports/activity-coverage?lens=milestones',
         'fiscal_year': {
             'start': data['fiscal_start'].isoformat(),
             'end': data['fiscal_end'].isoformat(),
         },
         'summary': data['summary'],
+        'blocklist': data['blocklist'],
+        'hidden_count': data['hidden_count'],
         'milestone_summary': milestone_data['milestone_summary'],
         'milestones_needing_hva': [
             {
@@ -1441,8 +1452,9 @@ def report_activity_coverage(week: str | None = None) -> dict:
                 'date': meeting['meeting_date'].isoformat(),
                 'customer': meeting['customer'].name if meeting['customer'] else None,
                 'status': meeting['status'],
+                'blocked_phrases': meeting['blocked_phrases'],
                 'milestone': (
-                    meeting['activity'].milestone.display_text
+                    meeting['activity'].related_display_text
                     if meeting['activity'] else None
                 ),
             }

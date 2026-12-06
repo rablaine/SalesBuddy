@@ -17,6 +17,11 @@
 .coverage-navigation .coverage-command { min-height: 38px; padding: 8px 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--sb-ui-muted); }
 .coverage-navigation .coverage-command.is-current { color: var(--sb-ui-ink); border-bottom-color: var(--sb-ui-accent); }
 .coverage-toolbar, .milestone-coverage-toolbar, .caip-note { padding: 10px 24px; border-bottom: 1px solid var(--sb-ui-line); }
+.coverage-blocklist-editor { padding: 12px 24px; border-bottom: 1px solid var(--sb-ui-line); }
+.coverage-blocklist-entry { max-width: 480px; }
+.coverage-blocklist-tag { max-width: 100%; font-size: 12px; }
+.coverage-blocklist-tag > span { overflow-wrap: anywhere; min-width: 0; white-space: normal; }
+.coverage-blocklist-tag > button { flex-shrink: 0; }
 .coverage-methodology { margin-left: auto; }
 .coverage-scope { color: var(--sb-ui-muted); font-size: 11px; }
 .coverage-notice { margin: 0; padding: 8px 24px; border-bottom: 1px solid var(--sb-ui-line); color: var(--sb-ui-warning); }

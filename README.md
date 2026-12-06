@@ -53,6 +53,13 @@ Calendar refreshes keep retrieved meetings even when attendee emails or organize
 details are unavailable, without guessing addresses. Genuine lookup failures keep
 saved meetings unchanged and share one notice with a Retry action for the failed dates.
 
+Activity Coverage has an editable **Blocklist**, initially empty. Enter a title
+phrase and press Enter or **Add** to create a removable tag, then **Save blocklist**.
+Matching uses case-insensitive substrings of the meeting title.
+These meetings stay imported, but do not count toward meeting coverage or receive
+automatic summary preparation and milestone matching. **Show hidden meetings**
+reveals them with their normal actions without adding them back to coverage totals.
+
 Milestone scheduling and Admin use the shared sync completion status. A manual
 attempt completed that day counts toward the Mon/Wed/Fri schedule, even if it
 ran before the configured time. Failed attempts do not cause repeated retries

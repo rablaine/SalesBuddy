@@ -1737,6 +1737,9 @@ class UserPreference(db.Model):
     current_commit = db.Column(db.String(40), nullable=True)  # Commit the running server is on (updated each boot)
     previous_commit = db.Column(db.String(40), nullable=True)  # Commit the running server WAS on before the most recent update
     workiq_summary_prompt = db.Column(db.Text, nullable=True)  # Custom WorkIQ meeting summary prompt (null = use default)
+    activity_coverage_blocklist = db.Column(
+        db.JSON, nullable=False, default=list, server_default='[]',
+    )
     workiq_connect_impact = db.Column(db.Boolean, default=True, nullable=False)  # Extract Connect impact signals from WorkIQ summaries
     default_template_customer_id = db.Column(db.Integer, db.ForeignKey('note_templates.id', ondelete='SET NULL'), nullable=True)  # Default template for customer notes
     default_template_noncustomer_id = db.Column(db.Integer, db.ForeignKey('note_templates.id', ondelete='SET NULL'), nullable=True)  # Default template for non-customer notes

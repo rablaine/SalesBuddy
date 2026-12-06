@@ -23,6 +23,7 @@ from app.models import (
     PrefetchedMeeting,
     PrefetchedMeetingAttendee,
     SyncStatus,
+    UserPreference,
     db,
 )
 from app.services import activity_coverage
@@ -1324,7 +1325,9 @@ def test_enrichment_job_persists_result(app, coverage_data):
                 'meeting_ids': [meeting.id],
             })
 
-        assert result == {'success': True, 'total': 1, 'completed': 1, 'failed': 0}
+        assert result == {
+            'success': True, 'total': 1, 'completed': 1, 'failed': 0, 'skipped': 0,
+        }
         assert meeting.enrichment_status == activity_enrichment.STATUS_COMPLETE
         assert meeting.enrichment_summary.startswith('Discussed Fabric')
         assert meeting.suggested_milestone_id == coverage_data['milestone_id']
@@ -1961,7 +1964,7 @@ def test_create_and_link_update_meeting_inline_without_page_reload(
 
     assert response.status_code == 200
     assert 'renderLoggedActivity(form, activity)' in html
-    assert 'updateCoverageSummary(previousStatus)' in html
+    assert "updateCoverageSummary(previousStatus, row.dataset.blocked === 'true')" in html
     assert "form.replaceWith(loggedDetail)" in html
     assert "applyCoverageFilter();" in html
     assert ".then(function(activity) {\n            renderLoggedActivity(form, activity);" in html
@@ -2179,3 +2182,292 @@ def test_update_route_validates_required_subject(client, coverage_data):
     )
     assert response.status_code == 400
     assert response.get_json()['error'] == 'Activity subject is required'
+
+
+@pytest.fixture
+def meeting_blocklist(app):
+    """Isolate persisted blocklist settings while leaving the shared test preferences intact."""
+    with app.app_context():
+        previous = activity_coverage.get_meeting_blocklist()
+        activity_coverage.save_meeting_blocklist([])
+    try:
+        yield
+    finally:
+        with app.app_context():
+            activity_coverage.save_meeting_blocklist(previous)
+
+
+def test_meeting_blocklist_persists_normalized_phrases(client, app, meeting_blocklist):
+    """Blank lines never hide everything, and case-insensitive duplicates are consolidated."""
+    assert client.get('/api/reports/activity-coverage/blocklist').json['phrases'] == []
+    response = client.post('/api/reports/activity-coverage/blocklist', json={
+        'phrases': [' Talkietry ', '', 'talkietry', 'bEAST DSE', 'Tech Elevate', '   '],
+    })
+    assert response.status_code == 200
+    assert response.json['phrases'] == ['Talkietry', 'bEAST DSE', 'Tech Elevate']
+    with app.app_context():
+        assert UserPreference.query.first().activity_coverage_blocklist == response.json['phrases']
+    assert client.get('/api/reports/activity-coverage/blocklist').json == response.json
+    assert client.post(
+        '/api/reports/activity-coverage/blocklist', json={'phrases': []},
+    ).json['phrases'] == []
+
+
+def test_blocklist_editor_renders_removable_tags_instead_of_multiline_text(
+    client, meeting_blocklist,
+):
+    """Each persisted phrase has its own accessible removal action and literal label."""
+    client.post('/api/reports/activity-coverage/blocklist', json={
+        'phrases': ['Tech Elevate', '<b>Literal phrase</b>'],
+    })
+    soup = BeautifulSoup(client.get('/reports/activity-coverage?view=all').data, 'html.parser')
+    panel = soup.select_one('#meetingBlocklistPanel')
+    assert not panel.select('textarea')
+    assert panel.select_one('#meetingBlocklistPhrase')['type'] == 'text'
+    tags = panel.select('[role="listitem"]')
+    assert len(tags) == 2
+    assert [tag.select_one('input')['value'] for tag in tags] == [
+        'Tech Elevate', '<b>Literal phrase</b>',
+    ]
+    assert tags[0].select_one('button')['aria-label'] == 'Remove Tech Elevate'
+    assert tags[1].select_one('span').text == '<b>Literal phrase</b>'
+    assert not tags[1].select('b')
+    assert panel.select_one('#meetingBlocklistEmpty').has_attr('hidden')
+
+
+@pytest.mark.parametrize('payload', [{}, {'phrases': 'word'}, {'phrases': ['word', 7]}])
+def test_meeting_blocklist_rejects_invalid_edits(client, meeting_blocklist, payload):
+    """Invalid input is explicit and cannot replace the persisted list."""
+    client.post('/api/reports/activity-coverage/blocklist', json={'phrases': ['Keep']})
+    response = client.post('/api/reports/activity-coverage/blocklist', json=payload)
+    assert response.status_code == 400
+    assert response.json['success'] is False
+    assert response.json['error']
+    assert client.get('/api/reports/activity-coverage/blocklist').json['phrases'] == ['Keep']
+
+
+@pytest.mark.parametrize('title,phrase,expected', [
+    ('Customer Talkietry planning', 'TALKIETRY', True),
+    ('Weekly bEAST DSE sync', 'beast dse', True),
+    ('Straße planning', 'STRASSE', True),
+    ('100%_complete review', '%_', True),
+    ('Customer review', '%_', False),
+])
+def test_meeting_blocklist_matches_literal_case_insensitive_substrings(title, phrase, expected):
+    """Title phrases are literal substrings, not words, regular expressions or SQL patterns."""
+    assert bool(activity_coverage.matching_blocklist_phrases(title, [phrase])) is expected
+
+
+def test_blocklisted_meetings_reveal_without_changing_coverage(
+    client, app, coverage_data, meeting_blocklist,
+):
+    """Description-only matches stay visible; revealing title matches retains actions, not totals."""
+    with app.app_context():
+        meeting = db.session.get(PrefetchedMeeting, coverage_data['meeting_id'])
+        meeting.subject = 'Coverage Blocklist Workshop'
+        meeting.draft_description = 'Notes-only phrase'
+        activity_coverage.save_meeting_blocklist(['notes-only'])
+        original = activity_coverage.get_report_data(view_all=True)
+        assert meeting.id in {row['id'] for row in original['meetings']}
+
+        activity_coverage.save_meeting_blocklist(['BLOCKLIST WORK'])
+        hidden = activity_coverage.get_report_data(view_all=True)
+        revealed = activity_coverage.get_report_data(view_all=True, show_hidden=True)
+        assert meeting.id not in {row['id'] for row in hidden['meetings']}
+        assert hidden['summary']['total'] == original['summary']['total'] - 1
+        assert revealed['summary'] == hidden['summary']
+        assert hidden['hidden_count'] == 1
+        row = next(row for row in revealed['meetings'] if row['id'] == meeting.id)
+        assert row['blocked_phrases'] == ['BLOCKLIST WORK']
+        widget = activity_coverage.get_meeting_activity_coverage_widget()
+        assert widget['summary'] == hidden['summary']
+        assert meeting.id not in {row['id'] for row in widget['rows']}
+        assert db.session.get(PrefetchedMeeting, meeting.id) is not None
+
+    db.session.expire_all()
+    default_page = BeautifulSoup(
+        client.get('/reports/activity-coverage?view=all').data, 'html.parser',
+    )
+    assert default_page.select_one(f'.meeting-row[data-meeting-id="{meeting.id}"]') is None
+    assert default_page.select_one(
+        '#meetingBlocklistTags input[name="blocked_phrase"]',
+    )['value'] == 'BLOCKLIST WORK'
+    revealed_page = BeautifulSoup(
+        client.get('/reports/activity-coverage?view=all&hidden=1&embed=1').data, 'html.parser',
+    )
+    row = revealed_page.select_one(f'.meeting-row[data-meeting-id="{meeting.id}"]')
+    assert row['data-blocked'] == 'true'
+    assert row.select_one('.activity-form .create-activity') is not None
+    assert 'Hidden by blocklist: BLOCKLIST WORK' in row.get_text(' ', strip=True)
+    assert revealed_page.select_one('#showHiddenMeetings').has_attr('checked')
+    assert all('hidden=1' in link['href'] for link in revealed_page.select('.coverage-view-link'))
+
+    with app.app_context():
+        activity_coverage.save_meeting_blocklist([])
+        restored = activity_coverage.get_report_data(view_all=True)
+        assert restored['summary'] == original['summary']
+        assert meeting.id in {row['id'] for row in restored['meetings']}
+
+
+def test_blocklisted_meeting_can_log_account_activity_without_counting_it(
+    client, app, coverage_data, meeting_blocklist,
+):
+    """Hidden meetings retain account task creation and read-tool access, never coverage credit."""
+    from app.services.salesiq_tools import execute_tool
+
+    task_id = None
+    with app.app_context():
+        customer = db.session.get(Customer, coverage_data['customer_id'])
+        customer.tpid_url = 'https://example.test/?id=aabbccdd-1111-2222-3333-444455556666'
+        meeting = db.session.get(PrefetchedMeeting, coverage_data['meeting_id'])
+        meeting.subject = 'Blocklisted account workshop'
+        activity_coverage.save_meeting_blocklist(['blocklisted account'])
+        try:
+            with (
+                patch('app.services.msx_api.create_task', return_value={
+                    'success': True, 'task_id': 'blocklist-account-task',
+                    'task_url': 'https://example.test/blocklist-account-task',
+                }) as create,
+                patch('app.services.msx_api.close_task', return_value={'success': True}),
+            ):
+                response = client.post(
+                    f'/api/reports/activity-coverage/meetings/{meeting.id}/create',
+                )
+            assert response.status_code == 200
+            task_id = response.json['task_id']
+            create.assert_called_once()
+            report = activity_coverage.get_report_data(view_all=True, show_hidden=True)
+            assert report['summary']['logged'] == 0
+            assert report['summary']['total'] == 0
+            assert report['meetings'][0]['status'] == 'logged'
+            tool = execute_tool('report_activity_coverage', {'show_hidden': True})
+            assert tool['summary'] == report['summary']
+            assert tool['meetings'][0]['milestone'] == 'Account: Coverage Customer'
+            assert tool['meetings'][0]['blocked_phrases'] == ['blocklisted account']
+            assert 'hidden=1' in tool['url']
+        finally:
+            if task_id is not None:
+                db.session.delete(db.session.get(MsxTask, task_id))
+                db.session.commit()
+
+
+def test_blocklist_skips_forced_preparation_without_erasing_reviewed_fields(
+    app, coverage_data, meeting_blocklist,
+):
+    """A forced run preserves blocked drafts and excludes them from preparation progress."""
+    with app.app_context():
+        meeting = db.session.get(PrefetchedMeeting, coverage_data['meeting_id'])
+        meeting.enrichment_status = activity_enrichment.STATUS_COMPLETE
+        meeting.enrichment_summary = 'Keep this summary'
+        meeting.draft_subject = 'Keep this task'
+        meeting.milestone_id = coverage_data['milestone_id']
+        activity_coverage.save_meeting_blocklist(['ARCHITECTURE'])
+        prepared = activity_enrichment.prepare_enrichment(force=True)
+        assert meeting.id not in prepared['meeting_ids']
+        assert activity_enrichment.get_enrichment_status()['total'] == 0
+        assert meeting.enrichment_status == activity_enrichment.STATUS_COMPLETE
+        assert meeting.enrichment_summary == 'Keep this summary'
+        assert meeting.draft_subject == 'Keep this task'
+        assert meeting.milestone_id == coverage_data['milestone_id']
+        milestone_data = activity_coverage.get_milestone_coverage_data()
+        row = next(
+            row for row in milestone_data['milestone_rows']
+            if row['id'] == coverage_data['milestone_id']
+        )
+        assert row['prepared_meetings'] == []
+
+
+def test_blocklist_excludes_previously_queued_worker_inputs(
+    app, coverage_data, meeting_blocklist,
+):
+    """Edits made after admission prevent all remote preparation for a blocked queued meeting."""
+    with app.app_context():
+        meeting = db.session.get(PrefetchedMeeting, coverage_data['meeting_id'])
+        meeting.enrichment_status = activity_enrichment.STATUS_QUEUED
+        activity_coverage.save_meeting_blocklist(['architecture'])
+        with (
+            patch('app.services.activity_enrichment._enrich_external') as enrich,
+            patch('app.services.activity_enrichment._ensure_current_account_sync') as accounts,
+            patch('app.services.activity_enrichment._refresh_local_milestones') as milestones,
+        ):
+            result = activity_enrichment.process_enrichment_job({'meeting_ids': [meeting.id]})
+        assert result['total'] == result['completed'] == 0
+        enrich.assert_not_called()
+        accounts.assert_not_called()
+        milestones.assert_not_called()
+
+
+def test_worker_rechecks_blocklist_after_preparation_prerequisites(
+    app, coverage_data, meeting_blocklist,
+):
+    """A blocklist change during prerequisite refresh is observed before WorkIQ dispatch."""
+    with app.app_context():
+        meeting = db.session.get(PrefetchedMeeting, coverage_data['meeting_id'])
+        meeting.enrichment_status = activity_enrichment.STATUS_QUEUED
+        db.session.commit()
+        with (
+            patch('app.services.activity_enrichment._enrich_external') as enrich,
+            patch('app.services.activity_enrichment._ensure_current_account_sync'),
+            patch(
+                'app.services.activity_enrichment._refresh_local_milestones',
+                side_effect=lambda: activity_coverage.save_meeting_blocklist(['architecture']),
+            ),
+        ):
+            result = activity_enrichment.process_enrichment_job({'meeting_ids': [meeting.id]})
+        assert result['skipped'] == 1
+        enrich.assert_not_called()
+        assert meeting.enrichment_status == activity_enrichment.STATUS_QUEUED
+        assert meeting.enrichment_attempts == 0
+
+
+def test_worker_rechecks_waiting_meetings_and_discards_newly_blocked_results(
+    app, coverage_data, meeting_blocklist,
+):
+    """An edit from another session skips waiting work and prevents an in-flight result overwrite."""
+    with app.app_context():
+        first = db.session.get(PrefetchedMeeting, coverage_data['meeting_id'])
+        first.enrichment_status = activity_enrichment.STATUS_QUEUED
+        first.draft_subject = 'Reviewed subject'
+        waiting = PrefetchedMeeting(
+            workiq_id='blocklist-waiting', subject='Waiting blocklist meeting',
+            meeting_date=date.today(), start_time=first.start_time,
+            customer_id=first.customer_id, enrichment_status=activity_enrichment.STATUS_QUEUED,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+        )
+        db.session.add(waiting)
+        db.session.commit()
+
+        def enrich_and_block(payload):
+            """Simulate another request changing the list while the remote request is in flight."""
+            with app.app_context():
+                activity_coverage.save_meeting_blocklist(['architecture', 'waiting blocklist'])
+            return {
+                'summary': 'Do not apply', 'milestone_id': coverage_data['milestone_id'],
+                'match_reason': 'Do not apply', 'task_subject': 'Do not apply',
+                'task_description': 'Do not apply', 'task_category': 861980004,
+            }
+
+        try:
+            with (
+                patch('app.services.activity_enrichment.MAX_WORKERS', 1),
+                patch(
+                    'app.services.activity_enrichment._enrich_external',
+                    side_effect=enrich_and_block,
+                ) as enrich,
+                patch('app.services.activity_enrichment._ensure_current_account_sync'),
+                patch('app.services.activity_enrichment._refresh_local_milestones'),
+            ):
+                result = activity_enrichment.process_enrichment_job({
+                    'meeting_ids': [first.id, waiting.id],
+                })
+            assert result['skipped'] == 2
+            assert result['completed'] == 0
+            enrich.assert_called_once()
+            assert first.enrichment_summary is None
+            assert first.draft_subject == 'Reviewed subject'
+            assert first.milestone_id is None
+            assert first.enrichment_status == activity_enrichment.STATUS_QUEUED
+            assert waiting.enrichment_attempts == 0
+        finally:
+            db.session.delete(waiting)
+            db.session.commit()

@@ -4,6 +4,61 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const coverage = require('../../static/js/ui-activity-coverage.js');
 
+test('blocklist phrase entry trims additions and rejects duplicate tags', () => {
+    const template = fs.readFileSync('templates/report_activity_coverage.html', 'utf8');
+    const body = template.split('function addBlocklistPhrase() {')[1].split(
+        '\n    blocklistTags.addEventListener', 1
+    )[0];
+    let phrases = ['Tech Elevate'];
+    let focused = 0;
+    const context = {
+        blocklistPhrase: {value: '  bEAST DSE  ', focus: () => { focused++; }},
+        blocklistAdd: {disabled: false}, blocklistFeedback: {textContent: ''},
+        getBlocklistPhrases: () => phrases.slice(),
+        renderBlocklistPhrases: values => { phrases = Array.from(values); },
+    };
+    vm.createContext(context);
+    vm.runInContext('function addBlocklistPhrase() {' + body, context);
+    context.addBlocklistPhrase();
+    assert.deepEqual(phrases, ['Tech Elevate', 'bEAST DSE']);
+    assert.equal(context.blocklistPhrase.value, '');
+    assert.equal(context.blocklistAdd.disabled, true);
+    context.blocklistPhrase.value = 'TECH ELEVATE';
+    context.addBlocklistPhrase();
+    assert.deepEqual(phrases, ['Tech Elevate', 'bEAST DSE']);
+    assert.equal(context.blocklistFeedback.textContent, 'That phrase is already blocked.');
+    assert.equal(focused, 2);
+});
+
+test('logging a revealed blocklisted meeting never changes coverage totals', () => {
+    const template = fs.readFileSync('templates/report_activity_coverage.html', 'utf8');
+    const body = template.split(
+        'function updateCoverageSummary(previousStatus, isBlocked) {'
+    )[1].split('\n    function setMeetingCoverageSummary', 1)[0];
+    const elements = {
+        coverageLogged: {textContent: '1'}, coverageReady: {textContent: '2'},
+        coverageNeedsAttention: {textContent: '1'}, coveragePercent: {textContent: '25%'},
+    };
+    const context = {
+        document: {
+            querySelector: () => ({dataset: {total: '4'}}),
+            getElementById: id => elements[id],
+        },
+    };
+    vm.createContext(context);
+    vm.runInContext(
+        'function updateCoverageSummary(previousStatus, isBlocked) {' + body, context
+    );
+    context.updateCoverageSummary('ready', true);
+    assert.equal(elements.coverageLogged.textContent, '1');
+    assert.equal(elements.coverageReady.textContent, '2');
+    assert.equal(elements.coveragePercent.textContent, '25%');
+    context.updateCoverageSummary('ready', false);
+    assert.equal(elements.coverageLogged.textContent, 2);
+    assert.equal(elements.coverageReady.textContent, 1);
+    assert.equal(elements.coveragePercent.textContent, '50%');
+});
+
 test('meeting drafts persist account scope without confusing it with a milestone ID', () => {
     const template = fs.readFileSync('templates/report_activity_coverage.html', 'utf8');
     const body = template.split('function formPayload(form) {')[1].split(
