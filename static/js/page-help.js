@@ -767,6 +767,7 @@ const PageHelp = (function () {
     `},
     { pattern: /^\/reports\/(?:initiative-tracker|manager-one-on-one)\/?$/, title: 'Initiative Tracker', content: `
       <p>Curate named initiatives with context and selected engagements, milestones or internal projects. The initiative index jumps within the reading region; commands and save status stay visible.</p>
+      <p>Click an initiative title to collapse it to the title or expand its work. Use the up/down arrows to reorder initiatives and their index. Expansion and order are remembered in this browser. Following an index or tracker link expands the selected initiative.</p>
       <p>Work keeps its current seller grouping, status, commitment, due date and estimated monthly ACR. Sort Work, Customer, Status, Due or ACR in either direction without moving work between sellers. Points and removal are actions, not sorting columns.</p>
       <p><strong>Add work</strong> searches existing records and excludes work already added. Milestones also support <strong>From U2C</strong>, using this quarter's snapshot independently of filters on other reports. Already-added and not-yet-synced records cannot be selected. Add up to 75 results at a time.</p>
       <p>Open a work row for inline details or use <strong>Full Page</strong> for its source. Seller <strong>1:1 notes</strong> opens the existing workspace inline. Pending workspace edits must save before closing, replacing or leaving the detail.</p>

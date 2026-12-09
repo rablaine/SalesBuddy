@@ -134,6 +134,31 @@ def test_initiative_labels_are_consistent(client):
     )
 
 
+def test_initiative_disclosures_order_controls_and_picker_close(client):
+    """Keep work in a labelled disclosure and make list reordering keyboard accessible."""
+    first = create_section(client, 'First')
+    second = create_section(client, 'Second')
+    soup = BeautifulSoup(client.get('/reports/initiative-tracker').data, 'html.parser')
+    sections = soup.select('.it-section')
+    for section, record in zip(sections, [first, second]):
+        toggle = section.select_one('h3 button[data-action="toggle-section"]')
+        assert toggle['aria-expanded'] == 'true'
+        body = section.select_one(f'#{toggle["aria-controls"]}')
+        assert body.select_one('.work-picker')
+        assert body.select_one('.section-form')
+        assert body.select_one('.it-empty')
+        assert not body.has_attr('hidden')
+        assert record['name'] in toggle.get_text()
+        assert section.select_one('[data-action="move-section-up"]')['aria-label'] == (
+            f'Move {record["name"]} up'
+        )
+        assert body.select_one('[data-action="close-picker"]').get_text(strip=True) == 'Close'
+    assert sections[0].select_one('[data-action="move-section-up"]').has_attr('disabled')
+    assert not sections[0].select_one('[data-action="move-section-down"]').has_attr('disabled')
+    assert not sections[1].select_one('[data-action="move-section-up"]').has_attr('disabled')
+    assert sections[1].select_one('[data-action="move-section-down"]').has_attr('disabled')
+
+
 def test_section_create_edit_and_persist(client, app):
     """Names and context survive reloads and are escaped rather than executed."""
     section = create_section(client)
