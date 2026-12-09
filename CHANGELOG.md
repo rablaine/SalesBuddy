@@ -8,7 +8,7 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
-## 12/9/2026
+## 12/9/2026 - 19b958d9
 
 - Collapse and reorder initiatives in the tracker, with your view remembered in this browser.
 
