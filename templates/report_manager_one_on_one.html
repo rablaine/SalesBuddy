@@ -59,6 +59,7 @@
         <button type="button" id="retryTalkingPoints" class="it-command is-danger sb-hidden"
                 data-action="retry-points">Retry saving</button>
     </div>
+    <span id="initiativeViewStatus" class="it-sr-only" role="status" aria-live="polite"></span>
     <nav class="it-index" aria-label="Initiatives">
         {% for section in sections %}
         <a href="#section-{{ section.id }}">{{ section.name }} <small>{{ section['items']|length }}</small></a>
@@ -71,25 +72,41 @@
         <section id="section-{{ section.id }}" class="it-section" aria-labelledby="section-title-{{ section.id }}">
             <div class="it-section-heading">
                 <div>
-                    <h3 id="section-title-{{ section.id }}">{{ section.name }} <small>{{ section['items']|length }} items</small></h3>
-                    {% if section.description %}<p class="it-context">{{ section.description }}</p>{% endif %}
+                    <h3 id="section-title-{{ section.id }}">
+                        <button type="button" class="it-section-toggle" data-action="toggle-section"
+                                aria-expanded="true" aria-controls="section-body-{{ section.id }}">
+                            <i class="bi bi-chevron-down" aria-hidden="true"></i>
+                            <span>{{ section.name }}</span>
+                            <small>{{ section['items']|length }} items</small>
+                        </button>
+                    </h3>
+                    {% if section.description %}<p class="it-context it-section-context">{{ section.description }}</p>{% endif %}
                 </div>
                 <div class="it-commands">
-                    <button type="button" class="it-command" data-action="open-picker"
+                    <button type="button" class="it-icon" data-action="move-section-up"
+                            aria-label="Move {{ section.name }} up" title="Move initiative up"{% if loop.first %} disabled{% endif %}>
+                        <i class="bi bi-arrow-up" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="it-icon" data-action="move-section-down"
+                            aria-label="Move {{ section.name }} down" title="Move initiative down"{% if loop.last %} disabled{% endif %}>
+                        <i class="bi bi-arrow-down" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="it-command it-section-action" data-action="open-picker"
                             data-section-id="{{ section.id }}" aria-expanded="false" aria-controls="picker-{{ section.id }}">
                         <i class="bi bi-plus-lg"></i> Add work
                     </button>
-                    <button type="button" class="it-command" data-action="toggle-editor"
+                    <button type="button" class="it-command it-section-action" data-action="toggle-editor"
                             data-target="edit-{{ section.id }}" aria-expanded="false" aria-controls="edit-{{ section.id }}">
                         <i class="bi bi-pencil"></i> Edit
                     </button>
                 </div>
             </div>
+            <div id="section-body-{{ section.id }}" class="it-section-body">
             <div class="it-editor sb-hidden" id="edit-{{ section.id }}">{{ initiative_form(section) }}</div>
             <div class="sb-hidden work-picker it-editor" id="picker-{{ section.id }}" data-section-id="{{ section.id }}">
                 <div class="it-section-heading">
                     <h3>Add to {{ section.name }}</h3>
-                    <button type="button" class="it-command" data-action="close-picker" aria-label="Close work picker">Cancel</button>
+                    <button type="button" class="it-command" data-action="close-picker" aria-label="Close work picker">Close</button>
                 </div>
                 <form class="candidate-search it-search">
                     <div>
@@ -186,6 +203,7 @@
             <p class="it-empty">Add engagements{% if has_projects %}, milestones, or projects{% else %} or milestones{% endif %}
                 to shape this initiative. Only the work you choose appears here.</p>
             {% endif %}
+            </div>
         </section>
         {% else %}
         <div class="it-empty it-onboard">

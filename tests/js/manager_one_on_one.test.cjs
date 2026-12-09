@@ -498,6 +498,7 @@ test('Back waits for picker results before restoring scroll and never overwrites
             ? [{setAttribute() {}}] : [picker]},
         history, window: {addEventListener(name, callback) { events[name] = callback; }},
         showError(error) { throw error; },
+        restoreInitiativeView() {},
         search() {
             context.saveReading();
             return new Promise(resolve => pending.push(resolve));
@@ -518,6 +519,138 @@ test('Back waits for picker results before restoring scroll and never overwrites
     assert.equal(reading.scrollTop, 120);
     context.saveReading();
     assert.equal(history.state.sbInitiatives.top, 120);
+});
+
+function initiativeView(saved = null, ids = ['section-1', 'section-2', 'section-3']) {
+    const full = fs.readFileSync(path.join(
+        __dirname, '..', '..', 'static', 'js', 'manager_one_on_one.js',
+    ), 'utf8');
+    const source = 'const VIEW_KEY =' + full.split('const VIEW_KEY =')[1]
+        .split('async function request(')[0];
+    const errors = [];
+    const storage = new Map(saved === null ? [] : [['sb.initiatives.view', saved]]);
+    const reading = {
+        children: [],
+        append(section) {
+            this.children = this.children.filter(child => child !== section);
+            this.children.push(section);
+        },
+        insertBefore(section, destination) {
+            this.children = this.children.filter(child => child !== section);
+            this.children.splice(this.children.indexOf(destination), 0, section);
+        },
+    };
+    const index = {
+        children: ids.map(id => ({id})), end: {},
+        querySelector(selector) {
+            return selector === '.it-push' ? this.end
+                : this.children.find(link => selector.includes(`#${link.id}`));
+        },
+        insertBefore(link) {
+            this.children = this.children.filter(child => child !== link);
+            this.children.push(link);
+        },
+    };
+    for (const id of ids) {
+        const section = {id, classList: classes(), parentElement: reading};
+        const body = {hidden: false, draft: 'Keep unsaved work'};
+        const icon = {};
+        const buttons = Object.fromEntries(['toggle-section', 'move-section-up',
+            'move-section-down'].map(action => [action, {
+            disabled: false, attributes: {},
+            setAttribute(name, value) { this.attributes[name] = value; },
+            querySelector: () => icon,
+            closest: () => section,
+            focus() { this.focused = true; },
+        }]));
+        section.querySelector = selector => selector === '.it-section-body' ? body
+            : buttons[selector.match(/data-action="([^"]+)"/)[1]];
+        reading.children.push(section);
+    }
+    const status = {};
+    const context = {
+        root: {
+            querySelectorAll: () => reading.children,
+            querySelector: () => index,
+        },
+        localStorage: {
+            getItem: key => storage.get(key) ?? null,
+            setItem(key, value) { storage.set(key, value); },
+        },
+        document: {getElementById: () => status},
+        window: {location: {hash: ''}},
+        history: {state: null},
+        showError(error) { errors.push(error.message); },
+        saveReading() {},
+    };
+    vm.runInNewContext(source, context);
+    context.restoreInitiativeView();
+    return {context, reading, index, storage, errors, status};
+}
+
+test('initiative collapse and manual order survive reload without losing hidden drafts', () => {
+    const ui = initiativeView();
+    const section = ui.reading.children[1];
+    const body = section.querySelector('.it-section-body');
+    ui.context.setSectionExpanded(section, false);
+    ui.context.rememberInitiativeView();
+    assert.equal(body.hidden, true);
+    assert.equal(section.classList.contains('is-collapsed'), true);
+    assert.equal(section.querySelector('[data-action="toggle-section"]')
+        .attributes['aria-expanded'], 'false');
+    const up = section.querySelector('[data-action="move-section-up"]');
+    ui.context.moveInitiative(up, -1);
+    assert.equal(ui.reading.children[0], section);
+    assert.equal(up.disabled, true);
+    assert.equal(section.querySelector('[data-action="move-section-down"]').focused, true);
+    assert.equal(body.draft, 'Keep unsaved work');
+    assert.match(ui.status.textContent, /position 1 of 3/);
+    const reloaded = initiativeView(ui.storage.get('sb.initiatives.view'));
+    assert.deepEqual(reloaded.reading.children.map(child => child.id),
+        ['section-2', 'section-1', 'section-3']);
+    assert.deepEqual(reloaded.index.children.map(child => child.id),
+        ['section-2', 'section-1', 'section-3']);
+    assert.equal(reloaded.reading.children[0].querySelector('.it-section-body').hidden, true);
+    reloaded.context.setSectionExpanded(reloaded.reading.children[0], true);
+    reloaded.context.rememberInitiativeView();
+    const expanded = initiativeView(reloaded.storage.get('sb.initiatives.view'));
+    assert.equal(expanded.reading.children[0].querySelector('.it-section-body').hidden, false);
+});
+
+test('initiative view ignores deleted IDs, appends new initiatives and prevents boundary moves', () => {
+    const ui = initiativeView(JSON.stringify({
+        order: ['section-3', 'section-9', 'section-1'],
+        collapsed: ['section-9', 'section-1'],
+    }));
+    assert.deepEqual(ui.reading.children.map(child => child.id),
+        ['section-3', 'section-1', 'section-2']);
+    assert.equal(ui.reading.children[2].querySelector('.it-section-body').hidden, false);
+    const last = ui.reading.children[2];
+    ui.context.moveInitiative(last.querySelector('[data-action="move-section-down"]'), 1);
+    assert.equal(ui.reading.children[2], last);
+    ui.context.moveInitiative(ui.reading.children[0]
+        .querySelector('[data-action="move-section-down"]'), 1);
+    assert.deepEqual(ui.index.children.map(child => child.id),
+        ['section-1', 'section-3', 'section-2']);
+});
+
+test('initiative storage errors are visible and hash navigation does not override saved reload state', () => {
+    const invalid = initiativeView('{"order":null,"collapsed":[]}');
+    assert.match(invalid.errors[0], /Could not restore your initiative view/);
+    assert.deepEqual(invalid.reading.children.map(child => child.id),
+        ['section-1', 'section-2', 'section-3']);
+    const ui = initiativeView(JSON.stringify({
+        order: ['section-1'], collapsed: ['section-1'],
+    }));
+    ui.context.window.location.hash = '#section-1';
+    ui.context.restoreInitiativeView();
+    assert.equal(ui.reading.children[0].querySelector('.it-section-body').hidden, false);
+    ui.context.history.state = {sbInitiatives: {}};
+    ui.context.restoreInitiativeView();
+    assert.equal(ui.reading.children[0].querySelector('.it-section-body').hidden, true);
+    ui.context.localStorage.setItem = () => { throw Error('Storage blocked'); };
+    ui.context.rememberInitiativeView();
+    assert.match(ui.errors[0], /Could not remember your initiative view.*Storage blocked/);
 });
 
 test('typing is debounced and a successful autosave clears pending state', async () => {

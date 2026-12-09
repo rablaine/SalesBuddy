@@ -8,6 +8,10 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
+## 12/9/2026
+
+- Collapse and reorder initiatives in the tracker, with your view remembered in this browser.
+
 ## 12/6/2026 - 0b8f75c8
 
 - Add a blocklist in Activity Coverage so you no longer have to repeatedly dismiss known internal meetings.

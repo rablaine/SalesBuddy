@@ -16,6 +16,94 @@
     let detailRequest = null;
     let contextBeforeWork;
     let workContext;
+    const VIEW_KEY = 'sb.initiatives.view';
+
+    function initiativeSections() {
+        return [...root.querySelectorAll('.it-section')];
+    }
+
+    function setSectionExpanded(section, expanded) {
+        section.classList.toggle('is-collapsed', !expanded);
+        section.querySelector('.it-section-body').hidden = !expanded;
+        const toggle = section.querySelector('[data-action="toggle-section"]');
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.querySelector('i').className = `bi bi-chevron-${expanded ? 'down' : 'right'}`;
+    }
+
+    function updateInitiativeOrder() {
+        const sections = initiativeSections();
+        const index = root.querySelector('.it-index');
+        for (const [position, section] of sections.entries()) {
+            section.querySelector('[data-action="move-section-up"]').disabled = position === 0;
+            section.querySelector('[data-action="move-section-down"]').disabled =
+                position === sections.length - 1;
+            index.insertBefore(index.querySelector(`a[href="#${section.id}"]`),
+                index.querySelector('.it-push'));
+        }
+    }
+
+    function rememberInitiativeView() {
+        const sections = initiativeSections();
+        try {
+            localStorage.setItem(VIEW_KEY, JSON.stringify({
+                order: sections.map(section => section.id),
+                collapsed: sections.filter(section => section.classList.contains('is-collapsed'))
+                    .map(section => section.id),
+            }));
+        } catch (error) {
+            showError(new Error(`Could not remember your initiative view. ${error.message}`),
+                false, false);
+        }
+    }
+
+    function restoreInitiativeView() {
+        try {
+            const raw = localStorage.getItem(VIEW_KEY);
+            if (raw !== null) {
+                const saved = JSON.parse(raw);
+                if (!saved || !Array.isArray(saved.order) || !Array.isArray(saved.collapsed)
+                        || ![...saved.order, ...saved.collapsed].every(id =>
+                            typeof id === 'string' && /^section-\d+$/.test(id))
+                        || new Set(saved.order).size !== saved.order.length) {
+                    throw new Error('Invalid saved initiative view.');
+                }
+                const sections = initiativeSections();
+                const byId = new Map(sections.map(section => [section.id, section]));
+                for (const id of saved.order) {
+                    const section = byId.get(id);
+                    if (section) section.parentElement.append(section);
+                }
+                for (const section of sections) {
+                    if (!saved.order.includes(section.id)) section.parentElement.append(section);
+                    setSectionExpanded(section, !saved.collapsed.includes(section.id));
+                }
+            }
+            updateInitiativeOrder();
+        } catch (error) {
+            showError(new Error(`Could not restore your initiative view. ${error.message}`),
+                false, false);
+        }
+        const linked = initiativeSections().find(section => `#${section.id}` === window.location.hash);
+        if (linked && !history.state?.sbInitiatives) setSectionExpanded(linked, true);
+    }
+
+    function moveInitiative(button, direction) {
+        const section = button.closest('.it-section');
+        const sections = initiativeSections();
+        const destination = sections[sections.indexOf(section) + direction];
+        if (!destination) return;
+        if (direction < 0) section.parentElement.insertBefore(section, destination);
+        else section.parentElement.insertBefore(destination, section);
+        updateInitiativeOrder();
+        rememberInitiativeView();
+        saveReading();
+        document.getElementById('initiativeViewStatus').textContent =
+            `Initiative moved to position ${initiativeSections().indexOf(section) + 1} of ${sections.length}.`;
+        const focusTarget = button.disabled
+            ? section.querySelector(`[data-action="move-section-${direction < 0 ? 'down' : 'up'}"]`)
+            : button;
+        focusTarget.focus({preventScroll: true});
+    }
 
     async function request(url, method = 'GET', data, signal) {
         const response = await fetch(url, {
@@ -577,6 +665,16 @@
         if (button?.dataset.action === 'open-seller-notes'
             && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
         if (!button) {
+            const indexLink = event.target.closest('.it-index a');
+            if (indexLink) {
+                const section = initiativeSections().find(section =>
+                    `#${section.id}` === indexLink.getAttribute('href'));
+                if (section) {
+                    setSectionExpanded(section, true);
+                    rememberInitiativeView();
+                }
+                return;
+            }
             const candidate = event.target.closest('.candidate-results tbody tr');
             if (candidate && !event.target.closest('input, a, button')) {
                 const checkbox = candidate.querySelector('input[type="checkbox"]');
@@ -598,6 +696,19 @@
         const picker = button.closest('.work-picker');
         const sectionId = button.dataset.sectionId;
         switch (button.dataset.action) {
+        case 'toggle-section': {
+            const section = button.closest('.it-section');
+            setSectionExpanded(section, button.getAttribute('aria-expanded') !== 'true');
+            rememberInitiativeView();
+            saveReading();
+            break;
+        }
+        case 'move-section-up':
+            moveInitiative(button, -1);
+            break;
+        case 'move-section-down':
+            moveInitiative(button, 1);
+            break;
         case 'toggle-editor': {
             const target = document.getElementById(button.dataset.target);
             const opening = target.classList.contains('sb-hidden');
@@ -773,5 +884,6 @@
     reading?.addEventListener('scroll', saveReading, {passive: true});
     window.addEventListener('pagehide', saveReading);
     window.addEventListener('pageshow', restoreReading);
+    restoreInitiativeView();
     restoreReading();
 })();
