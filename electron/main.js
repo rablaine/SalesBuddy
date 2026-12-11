@@ -17,6 +17,7 @@ const { TITLE_BAR_HEIGHT, attachShellTheme, readShellTheme } = require('./shell-
 const { menuSnapshot, attachShellMenu } = require('./shell-menu');
 const { createWindowState } = require('./window-state');
 const { createInputFocusDiagnostics } = require('./input-focus');
+const { configureGit } = require('./git-runtime');
 const { spawn, execFile, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -96,6 +97,13 @@ const STARTUP_STATE = path.join(REPO_ROOT, 'data', 'startup-state.json');
 const UPGRADE_STATE = path.join(REPO_ROOT, 'data', 'upgrade-state.json');
 const UPGRADE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'upgrade.py');
 
+function prepareGit() {
+  const git = configureGit({env: process.env, execute: execFileSync,
+    platform: process.platform, cwd: REPO_ROOT});
+  if (git !== 'git') log('Git found in a standard install location; child process PATH repaired');
+  return git;
+}
+
 function readDurable(file) {
   try {
     const text = fs.readFileSync(file, 'utf8');
@@ -110,6 +118,7 @@ function coordinator(action, args = []) {
 function showFailure(reason = 'startup') {
   if (automaticRecoveryStarted && !startupFailure) return;
   startupFailure = reason;
+  log(`Startup stopped (reason=${reason})`);
   isBooting = true;
   isUpdating = false;
   const pending = readDurable(UPGRADE_STATE);
@@ -135,8 +144,17 @@ function showFailure(reason = 'startup') {
     });
     return;
   }
-  showUpdatingScreen('Sales Buddy needs attention',
-    'The workspace could not start. Diagnostics can help identify the problem.');
+  const descriptions = {
+    'git-missing': 'Git could not be found on PATH or in standard install locations. ' +
+      'Install Git for Windows, then retry startup. Your database has not been opened.',
+    revision: 'Git could not read the installed application version. ' +
+      'Open Help > Open Logs Folder for details, or save a failure report.',
+    runtime: 'The application Python environment is missing. ' +
+      'Save a failure report and contact the maintainer.',
+  };
+  showUpdatingScreen('Sales Buddy needs attention', descriptions[reason] ||
+    'The workspace could not start. Open Help > Open Logs Folder for details, ' +
+    'or save a failure report.');
 }
 
 function openReadyWorkspace() {
@@ -281,7 +299,7 @@ async function statusAction(action) {
       });
       if (canceled || !filePath) return {ok: false, message: 'Report save canceled.'};
       const report = diagnosticReport(readDurable(STARTUP_STATE), readDurable(UPGRADE_STATE),
-        APP_VERSION, process.platform);
+        APP_VERSION, process.platform, startupFailure);
       fs.writeFileSync(filePath, JSON.stringify(report, null, 2), 'utf8');
       return {ok: true, message: 'Private failure report saved.'};
     }
@@ -478,11 +496,12 @@ function startStack() {
   bootIdentity = {bootId: randomUUID(), commit: null, started: Date.now(), exited: false};
   startupFailure = null;
   try {
-    bootIdentity.commit = execFileSync('git', ['rev-parse', 'HEAD'],
+    bootIdentity.commit = execFileSync(prepareGit(), ['rev-parse', 'HEAD'],
       {cwd: REPO_ROOT, windowsHide: true, timeout: 10000}).toString().trim();
     if (!/^[0-9a-f]{40,64}$/.test(bootIdentity.commit)) throw new Error('Invalid revision');
-  } catch (_) {
-    showFailure('revision');
+  } catch (error) {
+    log(`Git startup check failed (code=${error.code || error.status || 'invalid-revision'})`);
+    showFailure(error.code === 'GIT_NOT_FOUND' ? 'git-missing' : 'revision');
     return;
   }
   if (!fs.existsSync(PYTHON)) {
@@ -700,6 +719,7 @@ function waitForServer(onReady, onSlow = () => {}, onFailure = showFailure) {
 // non-zero exit so the update chain can stop and roll back.
 function runStep(file, args, cwd) {
   return new Promise((resolve, reject) => {
+    if (file === 'git') file = prepareGit();
     log(`> ${file} ${args.join(' ')}`);
     execFile(
       file, args,
@@ -752,18 +772,6 @@ function showUpdatingScreen(title, subtitle) {
   for (const w of windows) loadWindowUrl(w, statusScreenUrl(title, subtitle, w._sbTheme));
 }
 
-// True when `cmd` resolves on PATH. Used to confirm git is reachable BEFORE we
-// tear the backend down for an update.
-function commandAvailable(cmd) {
-  try {
-    execFileSync(IS_WIN ? 'where' : 'which', [cmd],
-      { windowsHide: true, stdio: 'ignore', timeout: 5000 });
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
 // Stop the stack, git pull, reinstall deps, then relaunch Electron. Relaunch
 // re-runs this shell (picks up main.js changes) and re-spawns the stack (picks
 // up backend changes); DB migrations run automatically on the next boot.
@@ -771,20 +779,19 @@ async function runUpdate(trigger, rebuildAfter = false) {
   if (isUpdating || DEV_CLIENT) return;
   isUpdating = true;
   log(`Update starting (trigger=${trigger})`);
-  // Confirm git is reachable BEFORE tearing the backend down. On a fresh install
-  // the shell's PATH may not have picked up git yet (winget just added it); if we
-  // stopped the stack first and THEN failed the pull, the app would be left dead.
-  // Missing git = no-op: leave the running version untouched.
-  if (!commandAvailable('git')) {
-    log('Update aborted: git not found on PATH; no update changes applied');
+  // Verify Git before stopping a working backend, repairing only this process's PATH.
+  try {
+    prepareGit();
+  } catch (error) {
+    log(`Update aborted: Git check failed (code=${error.code || error.status || 'unknown'}); no changes applied`);
     isUpdating = false;
     buildAppMenu();
     refreshTrayMenu();
     dialog.showErrorBox(
       'Sales Buddy Update',
-      'Git was not found, so the update could not run.\n\n' +
-      'No update changes were applied. If updates keep failing, restart ' +
-      'your computer (so PATH refreshes) or reinstall Sales Buddy.'
+      'Git could not be located or run, so the update could not start.\n\n' +
+      'No update changes were applied. Open Help > Open Logs Folder for details. ' +
+      'If Git is missing, install Git for Windows and try again.'
     );
     return;
   }

@@ -5,7 +5,7 @@
   const params = new URLSearchParams(location.search);
   const states = {
     failed: ['Sales Buddy needs attention', 'The workspace is not ready.', 'Needs attention',
-      'Startup stopped. A changed update will recover automatically when its snapshot is verified.'],
+      'Startup stopped. See the reason above, then retry startup or save a failure report.'],
     recovering: ['Restoring your previous version',
       'The update failed. We are restoring your saved application and database. Please wait; no action is needed.',
       'Recovering', 'This window will close while the saved version is restored'],
@@ -35,7 +35,7 @@
     document.querySelector('[role="progressbar"]').hidden = true;
     document.getElementById('status-footer').textContent = 'Readiness has not been confirmed';
     document.querySelector('.shell-help p').textContent =
-      'If automatic recovery cannot finish, keep this installation closed and contact the maintainer. Saved diagnostics can help identify the problem.';
+      'Help > Open Logs Folder has more detail. If retrying does not help, save a failure report and contact the maintainer.';
   }
   const updating = ['updating', 'building'].includes(state);
   if (updating) {

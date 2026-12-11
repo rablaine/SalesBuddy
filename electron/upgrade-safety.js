@@ -79,10 +79,15 @@ function safeError(error) {
   return result;
 }
 
-function diagnosticReport(startup, upgrade, version, platform) {
+function diagnosticReport(startup, upgrade, version, platform, shellFailure = null) {
   const report = {schema_version: 1,
     shell: {version: /^[\w.+-]{1,32}$/.test(version) ? version : 'unknown',
       platform: ['win32', 'darwin', 'linux'].includes(platform) ? platform : 'unknown'}};
+  if (shellFailure) {
+    report.shell.startup_failure = new Set(['git-missing', 'revision', 'runtime', 'supervisor',
+      'startup', 'update', 'retry', 'accept', 'shell', 'pending-update', 'failed', 'exited',
+      'deadline']).has(shellFailure) ? shellFailure : 'unknown';
+  }
   for (const field of ['previous_commit', 'target_commit']) {
     if (typeof upgrade?.[field] === 'string' && FULL_COMMIT.test(upgrade[field])) {
       report[field] = upgrade[field];

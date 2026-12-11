@@ -25,6 +25,7 @@
     },
     "files": [
       "main.js",
+      "git-runtime.js",
       "preload.js",
       "shell-theme.js",
       "shell-menu.js",

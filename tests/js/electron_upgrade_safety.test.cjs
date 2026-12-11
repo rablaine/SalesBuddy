@@ -148,6 +148,14 @@ test('reports retain the failing release and original update cause after a resto
   assert.ok(!JSON.stringify(report).includes('PRIVATE_RECORD'));
 });
 
+test('shell failure reports retain only recognized startup reasons', () => {
+  assert.equal(diagnosticReport(null, null, '1.2.3', 'win32', 'git-missing')
+    .shell.startup_failure, 'git-missing');
+  const report = diagnosticReport(null, null, '1.2.3', 'win32', 'PRIVATE_ERROR');
+  assert.equal(report.shell.startup_failure, 'unknown');
+  assert.ok(!JSON.stringify(report).includes('PRIVATE_ERROR'));
+});
+
 test('invalid or mismatched recovery points never become available', () => {
   const repo = path.resolve('installed');
   const state = {attempt_id: 'a'.repeat(32), repo, database: path.resolve('data', 'app.db'),
@@ -200,7 +208,9 @@ test('failure document stops progress and exposes accessible user-driven actions
     {document, location: {search: ''}, URLSearchParams});
   assert.equal(node('[role="progressbar"]').hidden, true);
   assert.equal(node('.shell-status').attributes['aria-busy'], 'false');
-  assert.match(node('status-detail').textContent, /recover automatically/);
+  assert.match(node('status-detail').textContent, /reason above.*retry startup/);
+  assert.doesNotMatch(node('status-detail').textContent, /recover automatically/);
+  assert.match(node('.shell-help p').textContent, /Open Logs Folder/);
   assert.match(node('status-footer').textContent, /not been confirmed/);
   const unmanaged = decodeURIComponent(statusScreenUrl('Unavailable', '', {failed: true}));
   assert.match(unmanaged, /id="failure-actions" hidden/);

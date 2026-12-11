@@ -8,6 +8,10 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
+## 12/11/2026
+
+- *Electron Shell Update* - Start and update reliably when Git is installed but missing from the desktop app's PATH, and explain startup failures clearly.
+
 ## 12/9/2026 - 19b958d9
 
 - Collapse and reorder initiatives in the tracker, with your view remembered in this browser.
