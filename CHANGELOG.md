@@ -8,7 +8,7 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
-## 12/11/2026
+## 12/11/2026 - 44c697e9
 
 - Refresh calendars through Outlook first when available, and quietly save usable partial WorkIQ results without losing previously synced meetings.
 
