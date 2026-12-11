@@ -754,6 +754,11 @@ The desktop app stops retrying and shows **Sales Buddy needs attention**, even w
 Flask cannot start. Startup is limited to three attempts per child and a total
 12-minute readiness window.
 
+- The desktop checks Git on its inherited PATH first, then standard Git for Windows
+  machine-wide and per-user install locations. A discovered Git directory is added
+  only to the app process and its children's PATH, including update helpers. Windows
+  environment settings are not changed. Missing Git and version-read failures show
+  specific startup messages and are included in saved failure reports.
 - Brief Windows locks on startup/recovery state files are retried for up to two
   seconds without losing the last complete state. Persistent access failures and
   other I/O errors still surface as failures.

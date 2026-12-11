@@ -4,12 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const {configureGit} = require('../../electron/git-runtime');
 
 function shellHarness({ boot = false, minimized = false, cachedTheme = null,
   devClient = false, renderingPrefs = null, renderingReadError = null,
   renderingWriteError = null, renderingRenameError = null, restartChoice = 1,
   windowState = null, startup = null, upgrade = null, teardownFree = true,
-  commandFailure = null } = {}) {
+  commandFailure = null, gitEnvironment = {}, gitProbe = null, revisionError = null } = {}) {
   const bootId = '12345678-1234-4234-8234-123456789abc';
   const commit = 'a'.repeat(40);
   const commands = [];
@@ -29,6 +30,7 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
   const renderingRenames = [];
   const windowWrites = [];
   const helperWrites = [];
+  const reports = [];
   const appEvents = new EventEmitter();
   const exits = [];
   const dialogs = [];
@@ -103,6 +105,7 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
           shutdown: () => focusDiagnostics.push({event: 'shutdown'}),
         }),
       };
+      if (name === './git-runtime') return require('../../electron/git-runtime');
       if (name === 'fs') return {
         readFileSync: file => {
           if (file.endsWith('manifest.json')) return JSON.stringify(upgrade);
@@ -125,6 +128,7 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
             ? JSON.stringify(cachedTheme) : '';
         },
         writeFileSync(file, value) {
+          if (file === 'chosen.jsonl') reports.push(JSON.parse(value));
           if (file.endsWith('shell-rebuild-helper.cmd')) helperWrites.push({file, value});
           if (file.endsWith('state.json.tmp')) windowWrites.push({file, value});
           if (file.endsWith('rendering-preferences.json.tmp')) {
@@ -148,7 +152,11 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
           return child;
         },
         execFileSync(file, args) {
-          if (args.includes('rev-parse')) return Buffer.from(commit);
+          if (args.includes('--version') && gitProbe) gitProbe(file);
+          if (args.includes('rev-parse')) {
+            if (revisionError) throw revisionError;
+            return Buffer.from(commit);
+          }
           if (args.some(arg => String(arg).includes('Get-NetTCPConnection'))) {
             return Buffer.from(teardownFree ? 'FREE' : 'BUSY');
           }
@@ -184,7 +192,7 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
     },
     __dirname: path.join(__dirname, '..', '..', 'electron'),
     process: {
-      env: {}, platform: 'win32',
+      env: {...gitEnvironment}, platform: 'win32',
       pid: 200,
       argv: ['electron', 'main.js', ...(minimized ? ['--minimized', '--other'] : []),
         ...(devClient ? ['--dev-client'] : [])],
@@ -221,7 +229,7 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
   }
   return {
     api: context.api, requests, logs, timers, tick, electron, openedWindows, stdout,
-    commands, children,
+    commands, children, reports,
     renderingWrites, renderingRenames, dialogs, errors, relaunches, windowWrites, helperWrites,
     appEvents, exits,
     focusDiagnostics,
@@ -230,6 +238,94 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
     boot: () => { ready = true; return bootCallback(); },
   };
 }
+
+test('working PATH Git is preserved without changing the environment', () => {
+  const env = {Path: 'C:\\custom-git\\cmd;C:\\Windows'};
+  const calls = [];
+  const git = configureGit({env, platform: 'win32', cwd: 'C:\\app',
+    execute: (file, args, options) => {
+      calls.push(file);
+      assert.deepEqual(args, ['--version']);
+      assert.equal(options.cwd, 'C:\\app');
+      assert.equal(options.env, env);
+    }});
+  assert.equal(git, 'git');
+  assert.deepEqual(calls, ['git']);
+  assert.deepEqual(env, {Path: 'C:\\custom-git\\cmd;C:\\Windows'});
+});
+
+test('standard Windows Git locations repair only the inherited process PATH', () => {
+  for (const installed of ['C:\\Program Files\\Git\\cmd\\git.exe',
+    'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
+    'D:\\User\\Programs\\Git\\cmd\\git.exe']) {
+    const env = {Path: 'C:\\Windows', PATH: 'duplicate', LOCALAPPDATA: 'D:\\User'};
+    const git = configureGit({env, platform: 'win32', execute: file => {
+      if (file !== installed) throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+    }});
+    assert.equal(git, installed);
+    assert.equal(env.Path, `${path.win32.dirname(installed)};C:\\Windows`);
+    assert.equal(Object.hasOwn(env, 'PATH'), false);
+    assert.equal(env.LOCALAPPDATA, 'D:\\User');
+  }
+});
+
+test('missing Git and failing installed Git remain explicit without modifying PATH', () => {
+  for (const platform of ['win32', 'linux']) {
+    const env = {PATH: '/unchanged'};
+    assert.throws(() => configureGit({env, platform, execute: () => {
+      throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+    }}), {code: 'GIT_NOT_FOUND'});
+    assert.deepEqual(env, {PATH: '/unchanged'});
+  }
+  for (const code of ['EACCES', 'ETIMEDOUT', 1]) {
+    const calls = [];
+    assert.throws(() => configureGit({env: {}, platform: 'win32', execute: file => {
+      calls.push(file);
+      throw Object.assign(new Error('broken installation'), {code});
+    }}), error => error.code === code);
+    assert.deepEqual(calls, ['git'], 'do not hide a broken preferred Git with another installation');
+  }
+});
+
+test('startup passes repaired PATH to Python and update helpers', async () => {
+  const installed = 'C:\\Program Files\\Git\\cmd\\git.exe';
+  const h = shellHarness({gitEnvironment: {Path: 'C:\\Windows'}, gitProbe: file => {
+    if (file === 'git') throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+    assert.equal(file, installed);
+  }});
+  h.api.startStack();
+  assert.equal(h.children.length, 1);
+  assert.equal(h.children[0].options.env.Path, 'C:\\Program Files\\Git\\cmd;C:\\Windows');
+  await h.api.runUpdate('test');
+  assert.equal(h.commands[0].file, installed);
+  assert.ok(h.commands.some(command => command.args.includes('prepare')));
+});
+
+test('missing Git explains startup failure and reports the current shell cause', async () => {
+  const h = shellHarness({gitProbe: () => {
+    throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+  }});
+  h.api.startStack();
+  assert.equal(h.children.length, 0);
+  assert.match(decodeURIComponent(h.openedWindows[0].loaded.at(-1)),
+    /Git could not be found on PATH or in standard install locations/);
+  assert.ok(h.logs.some(line => line.includes('GIT_NOT_FOUND')));
+  await h.api.statusAction('export');
+  assert.equal(h.reports[0].shell.startup_failure, 'git-missing');
+  await h.api.runUpdate('test');
+  assert.equal(h.commands.length, 0, 'missing Git must not stop the backend or apply updates');
+  assert.equal(h.errors.length, 1);
+});
+
+test('revision errors are not mislabeled as missing Git', () => {
+  const h = shellHarness({revisionError: Object.assign(new Error('private stderr'), {status: 128})});
+  h.api.startStack();
+  assert.equal(h.children.length, 0);
+  assert.match(decodeURIComponent(h.openedWindows[0].loaded.at(-1)),
+    /Git could not read the installed application version/);
+  assert.ok(h.logs.some(line => line.includes('code=128')));
+  assert.ok(!h.logs.join('').includes('private stderr'));
+});
 
 test('focus diagnostics start with the shell, attach to windows and export from Help', async () => {
   const h = shellHarness({boot: true, devClient: true});
