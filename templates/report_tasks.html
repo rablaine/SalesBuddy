@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% from 'partials/_sync_progress.html' import sync_progress %}
+{% block title %}HVAs and Tasks - Sales Buddy{% endblock %}
+{% block body_class %}sb-page-frame{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/ui-page-frame.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/ui-hvas.css') }}">
+{% endblock %}
+{% block footer %}
+<footer class="sb-page-status" aria-label="Task inventory status">
+    <span>{{ summary.total }} matching tasks · Created by you · UTC dates · Sunday-start weeks</span>
+    <span>{% if last_synced %}Tasks synced <time class="local-datetime" data-utc="{{ last_synced }}">{{ last_synced }}</time>{% else %}Task inventory not synced yet{% endif %}</span>
+</footer>
+{% endblock %}
+{% block content %}
+<section class="sb-hvas sb-directory-frame sb-directory-frame-wide" data-sb-page-surface aria-labelledby="hvaTitle">
+    <header class="hva-heading" data-sb-page-band>
+        <div>
+            <h1 id="hvaTitle">HVAs and Tasks</h1>
+            <p>Every MSX task you created, including completed tasks and tasks now assigned to someone else.</p>
+        </div>
+        <nav class="hva-commands" aria-label="Task commands">
+            <button type="button" class="hva-command" id="hvaRefresh" disabled>
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh MSX tasks
+            </button>
+        </nav>
+    </header>
+    <nav class="hva-tabs" data-sb-page-band aria-label="Activity views">
+        <a href="{{ url_for('reports.report_hvas') }}">HVAs</a>
+        <a href="{{ url_for('reports.report_hvas', tab='tasks') }}" aria-current="page">Tasks</a>
+    </nav>
+    <div class="hva-summary" data-sb-page-band aria-label="Matching task counts">
+        <strong>{{ summary.total }} tasks created</strong>
+        <span>{{ summary.hva }} HVAs</span>
+        <span>{{ summary.non_hva }} non-HVAs</span>
+        <span>{{ summary.open }} open</span>
+        <span>{{ summary.completed }} completed</span>
+        <span>{{ summary.canceled }} canceled</span>
+        {% if summary.unknown %}<span>{{ summary.unknown }} unknown status</span>{% endif %}
+    </div>
+    <form class="hva-filters" id="hvaFilters" method="get" data-sb-page-band aria-label="Filter tasks">
+        <input type="hidden" name="tab" value="tasks">
+        <label class="hva-search" for="hvaSearch">Search
+            <input id="hvaSearch" type="search" name="search" value="{{ request.args.get('search', '') }}" placeholder="Task, customer or related work">
+        </label>
+        <label for="hvaStatus">Status
+            <select name="status" id="hvaStatus">
+                {% for value, label in [('', 'All statuses'), ('open', 'Open'), ('completed', 'Completed'), ('canceled', 'Canceled'), ('unknown', 'Unknown')] %}
+                <option value="{{ value }}"{% if request.args.get('status', '') == value %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label for="taskKind">Type
+            <select name="kind" id="taskKind">
+                {% for value, label in [('', 'HVAs and non-HVAs'), ('hva', 'HVAs'), ('non-hva', 'Non-HVAs')] %}
+                <option value="{{ value }}"{% if request.args.get('kind', '') == value %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label for="hvaCategory">Category
+            <select name="category" id="hvaCategory">
+                <option value="">All categories</option>
+                {% for category in task_categories %}
+                <option value="{{ category.value }}"{% if request.args.get('category') == category.value|string %} selected{% endif %}>{{ category.label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label for="hvaCustomer">Customer
+            <select name="customer_id" id="hvaCustomer">
+                <option value="">All customers and unlinked tasks</option>
+                {% for customer in customers %}
+                <option value="{{ customer.id }}"{% if request.args.get('customer_id') == customer.id|string %} selected{% endif %}>{{ customer.name }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <div class="hva-date-window">
+            <label for="hvaFrom">Created from (UTC)<input type="date" name="date_from" id="hvaFrom" value="{{ request.args.get('date_from', '') }}"></label>
+            <label for="hvaThrough">Through (UTC)<input type="date" name="date_to" id="hvaThrough" value="{{ request.args.get('date_to', '') }}"></label>
+        </div>
+        <input type="hidden" name="sort" value="{{ request.args.get('sort', 'created') }}">
+        <input type="hidden" name="direction" value="{{ request.args.get('direction', 'desc') }}">
+        <input type="hidden" name="per_page" value="{{ per_page }}">
+        <button class="hva-command" type="submit">Apply</button>
+        <a class="hva-reset" href="{{ url_for('reports.report_hvas', tab='tasks') }}">Reset</a>
+    </form>
+    {% if not complete_inventory %}
+    <p class="hva-notice" data-sb-page-band role="status">Refresh MSX tasks to identify tasks you created. Earlier imports only identified tasks you own.</p>
+    {% endif %}
+    {{ sync_progress('activity-reconciliation', '#hvaRefresh', 'hva-', true) }}
+    <div class="hva-reading task-reading" data-sb-page-body tabindex="0" role="region" aria-label="Created tasks and activity">
+        <section class="task-activity" aria-labelledby="taskActivityTitle">
+            <div class="task-activity-heading">
+                <div>
+                    <h2 id="taskActivityTitle">Tasks created since Jan 1, 2026</h2>
+                    <p>Across all matching pages. UTC dates; weeks start Sunday, with a partial first week.</p>
+                </div>
+                <label for="taskInterval">Group by
+                    <select id="taskInterval" name="interval" form="hvaFilters">
+                        {% for value, label in [('daily', 'Daily'), ('weekly', 'Weekly'), ('monthly', 'Monthly')] %}
+                        <option value="{{ value }}"{% if interval == value %} selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+            </div>
+            {% if histogram %}
+            <div class="task-chart-scroll">
+                <div class="task-chart-plot" id="taskChartPlot">
+                    <canvas id="taskActivityChart" role="img" aria-label="Stacked task creation counts by {{ interval }} period, split into HVA and non-HVA tasks. Exact counts and percentages are available in the activity data table."></canvas>
+                </div>
+            </div>
+            <p id="taskChartError" class="hva-result" role="alert" hidden></p>
+            <details class="task-activity-data">
+                <summary>Activity data: exact counts and percentages</summary>
+                <table class="hva-table task-buckets" data-sb-sortable data-sb-sort-key="task-activity-data" data-sb-sort-default-column="0" data-sb-sort-default-direction="ascending">
+                    <caption>Matching task creation counts from January 1, 2026 onward, across all pages.</caption>
+                    <thead><tr><th scope="col" data-sb-sort-type="date">Period starts (UTC)</th><th scope="col" data-sb-sort-type="number">Total</th><th scope="col" data-sb-sort-type="number">HVAs</th><th scope="col" data-sb-sort-type="number">Non-HVAs</th></tr></thead>
+                    <tbody>{% for bucket in histogram %}<tr>
+                        <td data-sb-sort-value="{{ bucket.start }}">{{ bucket.start }}</td><td data-sb-sort-value="{{ bucket.total }}">{{ bucket.total }}</td>
+                        <td data-sb-sort-value="{{ bucket.hva }}">{{ bucket.hva }} ({{ bucket.hva_percent }}%)</td>
+                        <td data-sb-sort-value="{{ bucket.non_hva }}">{{ bucket.non_hva }} ({{ bucket.non_hva_percent }}%)</td>
+                    </tr>{% endfor %}</tbody>
+                </table>
+            </details>
+            {% else %}
+            <p class="hva-muted">No matching task creation dates from 2026 onward.</p>
+            {% endif %}
+            {% if summary.undated %}<p class="hva-muted">{{ summary.undated }} matching task{{ 's' if summary.undated != 1 else '' }} without a recorded creation date remain in the task list but are excluded from the chart.</p>{% endif %}
+        </section>
+        {% if rows %}
+        {% set columns = [('created', 'Created', 'date'), ('subject', 'Name', 'text'), ('kind', 'Type', 'text'), ('status', 'Status', 'text'), ('category', 'Category', 'text'), ('customer', 'Customer', 'text'), ('related', 'Related work', 'text'), ('due', 'Due', 'date')] %}
+        {% set fields = ['created', 'subject', 'kind', 'status', 'category', 'customer', 'related', 'due'] %}
+        <table id="hvaTable" class="hva-table task-table" data-sb-sortable data-sb-sort-key="created-task-inventory" data-sb-sort-server
+               {% if request.args.get('sort', 'created') in fields %}
+               data-sb-sort-default-column="{{ fields.index(request.args.get('sort', 'created')) }}"
+               data-sb-sort-default-direction="{{ 'ascending' if request.args.get('direction', 'desc') == 'asc' else 'descending' }}"
+               {% endif %}>
+            <caption>Tasks created by you, across all statuses and owners. All dates are UTC. Sorting applies to every matching task.</caption>
+            <thead><tr>{% for key, label, type in columns %}
+                <th scope="col" data-hva-sort="{{ key }}" data-sb-sort-type="{{ type }}">{{ label }}</th>
+            {% endfor %}</tr></thead>
+            <tbody>{% for row in rows %}<tr data-task-id="{{ row.id }}">
+                <td class="hva-date" data-sb-sort-value="{{ row.created[:10] if row.created else '' }}">{% if row.created %}<time datetime="{{ row.created }}">{{ row.created[:10] }}</time>{% else %}<span class="hva-muted">Not recorded</span>{% endif %}</td>
+                <td data-sb-sort-value="{{ row.subject }}"><a class="hva-subject" href="{{ row.url }}" target="_blank" rel="noopener noreferrer" title="{{ row.description or row.subject }}">{{ row.subject }} <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a></td>
+                <td data-sb-sort-value="{{ row.kind }}"><span class="task-kind" data-kind="{{ 'hva' if row.is_hva else 'non-hva' }}">{{ row.kind }}</span></td>
+                <td data-sb-sort-value="{{ row.status }}"><span class="hva-state" data-state="{{ row.status|lower }}">{{ row.status }}</span></td>
+                <td data-sb-sort-value="{{ row.category }}">{{ row.category }}</td>
+                <td data-sb-sort-value="{{ row.customer or '' }}">{% if row.customer_id %}<a href="{{ url_for('customers.customer_view', id=row.customer_id) }}">{{ row.customer }}</a>{% else %}<span class="hva-muted">Not linked in SB</span>{% endif %}</td>
+                <td data-sb-sort-value="{{ row.related or '' }}">{% if row.milestone_id %}<a href="{{ url_for('milestones.milestone_view', id=row.milestone_id) }}">{{ row.related }}</a>{% else %}<span class="hva-muted">{{ row.related or 'No related record' }}</span>{% endif %}</td>
+                <td class="hva-date" data-sb-sort-value="{{ row.due[:10] if row.due else '' }}">{% if row.due %}<time datetime="{{ row.due }}" title="{{ row.due }}">{{ row.due[:10] }}</time>{% else %}<span class="hva-muted">Not set</span>{% endif %}</td>
+            </tr>{% endfor %}</tbody>
+        </table>
+        {% else %}
+        <div class="hva-empty">
+            <h2>{{ 'No tasks match these filters' if complete_inventory else 'Created-task inventory not loaded yet' }}</h2>
+            <p>{{ 'Adjust the filters or refresh MSX tasks to check for recent changes.' if complete_inventory else 'Refresh MSX tasks to load tasks you created, including completed and reassigned work.' }}</p>
+        </div>
+        {% endif %}
+    </div>
+    <nav class="hva-pagination" data-sb-page-band aria-label="Task pages">
+        <span>{% if rows %}{{ (page - 1) * per_page + 1 }}-{{ (page - 1) * per_page + rows|length }} of {{ summary.total }}{% else %}0 matching{% endif %} · Page {{ page }} of {{ pages }}</span>
+        <div class="hva-commands">
+            <label for="hvaPageSize">Rows</label>
+            <select id="hvaPageSize" aria-label="Rows per page">{% for size in [25, 50, 100, per_page]|unique|sort %}<option value="{{ size }}"{% if per_page == size %} selected{% endif %}>{{ size }}</option>{% endfor %}</select>
+            {% if page > 1 %}<a class="hva-command" rel="prev" href="{{ inventory_url(page=page-1) }}">Previous</a>{% endif %}
+            {% if page < pages %}<a class="hva-command" rel="next" href="{{ inventory_url(page=page+1) }}">Next</a>{% endif %}
+        </div>
+    </nav>
+    <script type="application/json" id="taskActivityData">{{ histogram|tojson }}</script>
+</section>
+{% endblock %}
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/ui-hvas.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/vendor/chart.umd.min.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/ui-task-activity.js') }}" defer></script>
+{% endblock %}

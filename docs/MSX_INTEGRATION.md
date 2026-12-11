@@ -546,9 +546,17 @@ Both flows retain their existing task completion behavior.
 
 Local `msx_tasks.customer_id` records customer attribution independently of
 `milestone_id`. Startup backfills cached account parents and milestone parents,
-and the existing owned-task sync refreshes both regarding metadata and customer
+and the existing task sync refreshes both regarding metadata and customer
 links. Account tasks participate in HVA customer filters and meeting reconciliation,
 but do not count as evidence for any particular milestone.
+
+The shared complete-inventory task stage queries tasks owned **or created** by
+the current MSX user, across every status and all result pages. It persists
+`is_current_owner` and `is_created_by_user` independently. The HVAs tab remains
+owner-scoped; the Tasks tab reports creator-scoped activity, including reassigned
+work. Creation histograms use MSX `createdon` in UTC, with Sunday-start weeks.
+An older owner-only inventory is not marked creator-complete until refreshed
+through the existing durable Activity reconciliation operation.
 
 ### Getting the Task ID
 

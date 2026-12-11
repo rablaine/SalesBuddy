@@ -1,16 +1,21 @@
-"""HVA-first inventory over the existing complete owned-task sync."""
+"""HVA workflow and creator-based task reporting over the shared MSX task inventory."""
 
 from datetime import date, datetime, time, timedelta, timezone
 from math import ceil
 
 from sqlalchemy import case, func, or_
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import Query, joinedload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.models import Customer, Milestone, MsxTask, SyncStatus
-from app.services.msx_api import HVA_TASK_CATEGORIES, build_task_url
+from app.services.msx_api import (
+    CREATOR_INVENTORY_MARKER, HVA_TASK_CATEGORIES, TASK_CATEGORIES, build_task_url,
+)
 
 STATUS_LABELS = {0: "Open", 1: "Completed", 2: "Canceled"}
 STATUS_FILTERS = {"open": 0, "completed": 1, "canceled": 2}
+MAX_HISTOGRAM_BUCKETS = 10000
+TASK_ACTIVITY_START = date(2026, 1, 1)
 DATE_FIELDS = {
     "created": MsxTask.msx_created_on,
     "due": MsxTask.due_date,
@@ -74,7 +79,7 @@ def _serialize_hva(task: MsxTask) -> dict:
         "customer_id": customer.id if customer else None,
         "customer": customer.name if customer else None,
         "milestone_id": milestone.id if milestone else None,
-        "related": task.related_display_text,
+        "related": task.related_display_text or None,
     }
 
 
@@ -96,13 +101,14 @@ def get_milestone_hvas(msx_ids: list[str]) -> dict[str, list[dict]]:
     return result
 
 
-def get_hva_inventory(
+def _get_inventory(
     search: str = "", status: str = "", customer_id: int | None = None,
     category: int | None = None, date_field: str = "created",
     date_from: str | None = None, date_to: str | None = None,
     sort: str = "created", direction: str = "desc", page: int = 1, per_page: int = 50,
+    *, created_only: bool = False, kind: str = "", interval: str = "weekly",
 ) -> dict:
-    """Read owned HVA tasks with global sorting, full-scope counts and bounded pagination."""
+    """Share filtering, global sorting and pagination without mixing creator and owner scope."""
     if status not in ("", "unknown", *STATUS_FILTERS):
         raise ValueError("Choose a valid HVA status.")
     if date_field not in DATE_FIELDS:
@@ -117,9 +123,15 @@ def get_hva_inventory(
         raise ValueError("Choose a valid customer.")
     if category is not None and (
         isinstance(category, bool) or not isinstance(category, int)
-        or category not in HVA_TASK_CATEGORIES
+        or category not in (
+            {item["value"] for item in TASK_CATEGORIES} if created_only else HVA_TASK_CATEGORIES
+        )
     ):
-        raise ValueError("Choose an HVA category.")
+        raise ValueError("Choose a valid task category.")
+    if kind not in ("", "hva", "non-hva"):
+        raise ValueError("Choose all tasks, HVAs or non-HVAs.")
+    if interval not in ("daily", "weekly", "monthly"):
+        raise ValueError("Choose daily, weekly or monthly activity.")
     try:
         start = date.fromisoformat(date_from) if date_from else None
         end = date.fromisoformat(date_to) if date_to else None
@@ -132,10 +144,13 @@ def get_hva_inventory(
     customer_scope = func.coalesce(MsxTask.customer_id, Milestone.customer_id)
     query = MsxTask.query.outerjoin(Milestone).outerjoin(
         Customer, Customer.id == customer_scope,
-    ).filter(
-        MsxTask.is_hva.is_(True), MsxTask.is_current_owner.is_(True),
-        MsxTask.task_category.in_(HVA_TASK_CATEGORIES),
     )
+    if created_only:
+        query = query.filter(MsxTask.is_created_by_user.is_(True))
+        if kind:
+            query = query.filter(_hva_condition() if kind == "hva" else ~_hva_condition())
+    else:
+        query = query.filter(_hva_condition(), MsxTask.is_current_owner.is_(True))
     if customer_id is not None:
         query = query.filter(customer_scope == customer_id)
     if category is not None:
@@ -166,10 +181,17 @@ def get_hva_inventory(
         **DATE_FIELDS, "subject": func.lower(MsxTask.subject),
         "status": status_expression, "category": func.lower(MsxTask.task_category_name),
         "customer": func.lower(Customer.name),
-        "related": func.lower(func.coalesce(
-            Milestone.title, Milestone.milestone_number, MsxTask.msx_regarding_name,
+        "related": func.lower(case(
+            (Milestone.id.isnot(None), func.coalesce(
+                func.nullif(Milestone.title, ""), func.nullif(Milestone.milestone_number, ""),
+                "View in MSX",
+            )),
+            (Customer.id.isnot(None), "Account: " + Customer.name),
+            else_=func.nullif(MsxTask.msx_regarding_name, ""),
         )),
     }
+    if created_only:
+        sort_columns["kind"] = case((_hva_condition(), "HVA"), else_="Non-HVA")
     if sort not in sort_columns or direction not in ("asc", "desc"):
         raise ValueError("Choose a valid sort column and direction.")
     counts = dict(query.with_entities(MsxTask.statecode, func.count(MsxTask.id))
@@ -177,6 +199,12 @@ def get_hva_inventory(
     summary = {label.lower(): counts.get(code, 0) for code, label in STATUS_LABELS.items()}
     summary["unknown"] = sum(count for code, count in counts.items() if code not in STATUS_LABELS)
     summary["total"] = sum(counts.values())
+    histogram = []
+    if created_only:
+        summary["hva"] = query.filter(_hva_condition()).count()
+        summary["non_hva"] = summary["total"] - summary["hva"]
+        summary["undated"] = query.filter(MsxTask.msx_created_on.is_(None)).count()
+        histogram = _creation_histogram(query, interval, start, end)
     pages = max(1, ceil(summary["total"] / per_page))
     page = min(page, pages)
     column = sort_columns[sort]
@@ -188,9 +216,111 @@ def get_hva_inventory(
         per_page,
     ).all()
     rows = [_serialize_hva(task) for task in tasks]
+    if created_only:
+        for row, task in zip(rows, tasks):
+            row["is_hva"] = task.is_hva and task.task_category in HVA_TASK_CATEGORIES
+            row["kind"] = "HVA" if row["is_hva"] else "Non-HVA"
     source = SyncStatus.get_status("owned_tasks")
-    return {
+    result = {
         "rows": rows, "summary": summary, "page": page, "pages": pages, "per_page": per_page,
         "complete_inventory": source["state"] == "complete",
         "last_synced": _iso(source["completed_at"]),
     }
+    if created_only:
+        result.update(
+            histogram=histogram, interval=interval, timezone="UTC", week_start="Sunday",
+            complete_inventory=(source["state"] == "complete"
+                                and source["details"] == CREATOR_INVENTORY_MARKER),
+        )
+    return result
+
+
+def _hva_condition() -> ColumnElement[bool]:
+    """Use the same canonical HVA classification for rows, counts and chart segments."""
+    return MsxTask.is_hva.is_(True) & MsxTask.task_category.in_(HVA_TASK_CATEGORIES)
+
+
+def _bucket_start(day: date, interval: str) -> date:
+    """Group UTC creation dates into Sunday weeks, with a partial opening week in 2026."""
+    if interval == "monthly":
+        return day.replace(day=1)
+    if interval == "weekly":
+        try:
+            return max(
+                TASK_ACTIVITY_START, day - timedelta(days=(day.weekday() + 1) % 7),
+            )
+        except OverflowError as exc:
+            raise ValueError("The first reporting week is outside the supported date range.") from exc
+    return day
+
+
+def _creation_histogram(
+    query: Query[MsxTask], interval: str, start: date | None, end: date | None,
+) -> list[dict]:
+    """Chart matching creations from 2026 onward, without restricting the task list."""
+    start = max(start or TASK_ACTIVITY_START, TASK_ACTIVITY_START)
+    created_day = func.date(MsxTask.msx_created_on)
+    daily = query.with_entities(
+        created_day, func.count(MsxTask.id),
+        func.sum(case((_hva_condition(), 1), else_=0)),
+    ).filter(
+        MsxTask.msx_created_on >= datetime.combine(start, time.min),
+    ).group_by(created_day).all()
+    if not daily:
+        return []
+    buckets: dict[date, list[int]] = {}
+    for day, total, hva in daily:
+        key = _bucket_start(date.fromisoformat(day), interval)
+        values = buckets.setdefault(key, [0, 0])
+        values[0] += total
+        values[1] += hva
+    current = _bucket_start(start, interval)
+    last = _bucket_start(end, interval) if end else max(buckets)
+    result = []
+    while True:
+        if len(result) >= MAX_HISTOGRAM_BUCKETS:
+            raise ValueError("Choose a shorter date window or a coarser activity interval.")
+        total, hva = buckets.get(current, [0, 0])
+        hva_percent = round(100 * hva / total, 1) if total else 0
+        result.append({
+            "start": current.isoformat(), "total": total, "hva": hva, "non_hva": total - hva,
+            "hva_percent": hva_percent,
+            "non_hva_percent": round(100 - hva_percent, 1) if total else 0,
+        })
+        if current == last:
+            return result
+        if interval == "monthly":
+            current = (
+                current.replace(year=current.year + 1, month=1) if current.month == 12
+                else current.replace(month=current.month + 1)
+            )
+        elif interval == "weekly":
+            current = _bucket_start(current + timedelta(days=7), interval)
+        else:
+            current += timedelta(days=1)
+
+
+def get_hva_inventory(
+    search: str = "", status: str = "", customer_id: int | None = None,
+    category: int | None = None, date_field: str = "created",
+    date_from: str | None = None, date_to: str | None = None,
+    sort: str = "created", direction: str = "desc", page: int = 1, per_page: int = 50,
+) -> dict:
+    """Preserve the owned-HVA workflow and its existing filter contract."""
+    return _get_inventory(
+        search, status, customer_id, category, date_field, date_from, date_to,
+        sort, direction, page, per_page,
+    )
+
+
+def get_task_inventory(
+    search: str = "", status: str = "", customer_id: int | None = None,
+    category: int | None = None, date_from: str | None = None, date_to: str | None = None,
+    sort: str = "created", direction: str = "desc", page: int = 1, per_page: int = 50,
+    kind: str = "", interval: str = "weekly",
+) -> dict:
+    """Report tasks created by this user, across owners, statuses and HVA classifications."""
+    return _get_inventory(
+        search, status, customer_id, category, "created", date_from, date_to,
+        sort, direction, page, per_page, created_only=True, kind=kind, interval=interval,
+    )

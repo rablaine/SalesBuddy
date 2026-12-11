@@ -570,6 +570,7 @@ def create_msx_task():
                     task_category=task_category,
                     task_category_name=cat_name,
                     is_hva=task_category in HVA_TASK_CATEGORIES,
+                    is_created_by_user=True,
                     milestone_id=local_ms.id if local_ms else None,
                     customer_id=customer.id if customer else local_ms.customer_id,
                     duration_minutes=duration_minutes,

@@ -55,3 +55,30 @@
 .hva-empty h2 { margin: 0 0 8px; font: 600 16px/1.4 var(--sb-ui-font); }
 .hva-empty p { color: var(--sb-ui-muted); margin: 0; }
 .hva-pagination { display: flex; justify-content: space-between; align-items: center; padding: 8px 24px; border-top: 1px solid var(--sb-ui-line); color: var(--sb-ui-muted); font-size: 12px; }
+.hva-tabs { display: flex; gap: 20px; padding: 0 24px; border-bottom: 1px solid var(--sb-ui-line); }
+.hva-tabs a { padding: 9px 0; border-bottom: 2px solid transparent; color: var(--sb-ui-muted); text-decoration: none; }
+.hva-tabs a[aria-current="page"] { color: var(--sb-ui-ink); border-bottom-color: var(--sb-ui-accent); font-weight: 600; }
+.hva-tabs a:hover { color: var(--sb-ui-ink); }
+.task-activity { padding: 16px 24px; border-bottom: 1px solid var(--sb-ui-line); }
+.task-activity-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.task-activity-heading h2 { margin: 0; font: 600 14px/1.5 var(--sb-ui-font); }
+.task-activity-heading p { margin: 3px 0 0; color: var(--sb-ui-muted); font-size: 11px; }
+.task-activity-heading label { display: flex; align-items: center; gap: 8px; color: var(--sb-ui-muted); font-size: 12px; }
+.task-activity-heading select { padding: 4px 8px; border: 1px solid var(--sb-ui-control-line); background: var(--sb-ui-context); color: var(--sb-ui-ink); font: inherit; }
+.task-chart-scroll { overflow-x: auto; margin-top: 12px; }
+.task-chart-plot { position: relative; height: 240px; min-width: 100%; }
+.task-activity-data { margin-top: 8px; color: var(--sb-ui-muted); font-size: 11px; }
+.task-activity-data summary { cursor: pointer; }
+.task-buckets { min-width: 600px; margin-top: 8px; }
+.task-buckets th, .task-buckets th:nth-child(n) { width: 25%; }
+.task-table { min-width: 0; }
+.task-table th:nth-child(1) { width: 108px; }
+.task-table th:nth-child(2) { width: auto; }
+.task-table th:nth-child(3) { width: 68px; }
+.task-table th:nth-child(4) { width: 76px; }
+.task-table th:nth-child(5) { width: 11%; }
+.task-table th:nth-child(6) { width: 12%; }
+.task-table th:nth-child(7) { width: 12%; }
+.task-table th:nth-child(8) { width: 108px; }
+.task-kind { white-space: nowrap; font-size: 11px; color: var(--sb-ui-task-rail); }
+.task-kind[data-kind="hva"] { color: var(--sb-ui-hva-rail); }

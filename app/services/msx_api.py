@@ -2880,20 +2880,25 @@ def create_task(
         return {"success": False, "error": str(e)}
 
 
+CREATOR_INVENTORY_MARKER = 'owned-and-created'
+
+
 def get_tasks_for_milestones(
     milestone_msx_ids: Optional[List[str]],
+    *, include_created: bool = False,
 ) -> Dict[str, Any]:
     """
-    Fetch owned tasks, either for specified milestones or the complete owner inventory.
+    Fetch owned tasks, optionally including self-created work and unlinked records.
 
-    Queries the tasks entity filtered by ownerid = current user AND
+    Filters by current owner, or current owner OR creator when requested, AND
     regardingobjectid in the given milestone GUIDs. OData doesn't support
-    ``in`` on lookup fields, so we batch milestones into OR groups of 15
+    ``in`` on lookup fields, so we batch milestones into OR groups of 75
     to stay within Dynamics 365 filter-length limits.
 
     Args:
         milestone_msx_ids: Milestone GUIDs, or None for every owned task.
             An empty list still returns no tasks.
+        include_created: Also fetch tasks created by this user, even if reassigned.
 
     Returns:
         Dict with:
@@ -2930,6 +2935,8 @@ def get_tasks_for_milestones(
             f"_regardingobjectid_value eq '{mid}'" for mid in (batch or [])
         )
         filter_str = f"_ownerid_value eq '{user_id}'"
+        if include_created:
+            filter_str = f"({filter_str} or _createdby_value eq '{user_id}')"
         if batch is not None:
             filter_str += f" and ({regarding_clauses})"
 
@@ -2939,7 +2946,7 @@ def get_tasks_for_milestones(
             f"&$select=activityid,subject,description,"
             f"msp_taskcategory,scheduleddurationminutes,"
             f"scheduledend,createdon,actualend,statecode,statuscode,"
-            f"_regardingobjectid_value"
+            f"_regardingobjectid_value,_ownerid_value,_createdby_value"
             f"&$top=5000"
         )
 
@@ -2978,6 +2985,13 @@ def get_tasks_for_milestones(
                         "actual_end": raw.get("actualend"),
                         "statecode": raw.get("statecode"),
                         "statuscode": raw.get("statuscode"),
+                        "is_current_owner": (
+                            not include_created or
+                            (raw.get("_ownerid_value") or "").lower() == user_id.lower()
+                        ),
+                        "is_created_by_user": (
+                            (raw.get("_createdby_value") or "").lower() == user_id.lower()
+                        ),
                         "milestone_msx_id": (
                             raw.get("_regardingobjectid_value") or ""
                         ).lower(),
@@ -3027,6 +3041,13 @@ def get_tasks_for_milestones(
                                 "actual_end": raw.get("actualend"),
                                 "statecode": raw.get("statecode"),
                                 "statuscode": raw.get("statuscode"),
+                                "is_current_owner": (
+                                    not include_created or
+                                    (raw.get("_ownerid_value") or "").lower() == user_id.lower()
+                                ),
+                                "is_created_by_user": (
+                                    (raw.get("_createdby_value") or "").lower() == user_id.lower()
+                                ),
                                 "milestone_msx_id": (
                                     raw.get("_regardingobjectid_value") or ""
                                 ).lower(),

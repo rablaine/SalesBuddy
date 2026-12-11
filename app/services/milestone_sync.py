@@ -1276,9 +1276,9 @@ def _sync_all_tasks() -> Generator[
     Tuple[int, int, str, str], None, Dict[str, Any]
 ]:
     """
-    Sync every owned MSX task through the existing task stage.
+    Sync every owned or self-created MSX task through the existing task stage.
 
-    A complete owner query includes tasks outside the local milestone inventory.
+    The complete owner-or-creator query includes tasks outside the local milestone inventory.
     Existing milestone, note and meeting links remain intact.
 
     Yields (current_step, total_steps, info_str, state) tuples for progress.
@@ -1286,11 +1286,13 @@ def _sync_all_tasks() -> Generator[
     Returns (via generator .value after StopIteration):
         Dict with success, tasks_created, tasks_updated, error.
     """
+    from app.services.msx_api import CREATOR_INVENTORY_MARKER
+
     result = {"success": False, "tasks_created": 0, "tasks_updated": 0, "error": ""}
 
-    yield (0, 1, "Reading all owned MSX tasks", 'fetching')
+    yield (0, 1, "Reading owned and self-created MSX tasks", 'fetching')
     try:
-        fetch_result = get_tasks_for_milestones(None)
+        fetch_result = get_tasks_for_milestones(None, include_created=True)
     except Exception as exc:
         logger.exception("Owned-task inventory fetch crashed")
         result["error"] = f"MSX task fetch failed: {exc}"
@@ -1326,6 +1328,7 @@ def _sync_all_tasks() -> Generator[
         cat_lookup = {category["value"]: category for category in TASK_CATEGORIES}
         for existing in existing_tasks_map.values():
             existing.is_current_owner = False
+            existing.is_created_by_user = False
         for remote in msx_tasks:
             task_id = remote["task_id"]
             stored = existing_tasks_map.get(task_id)
@@ -1357,11 +1360,13 @@ def _sync_all_tasks() -> Generator[
                 if remote.get("regarding_type") == "account"
                 else milestone_customers.get(stored.milestone_id)
             )
-            stored.is_current_owner = True
+            stored.is_current_owner = remote["is_current_owner"]
+            stored.is_created_by_user = remote["is_created_by_user"]
             stored.msx_regarding_id = regarding_id or None
             stored.msx_regarding_type = remote.get("regarding_type")
             stored.msx_regarding_name = remote.get("regarding_name")
-        SyncStatus.mark_completed('owned_tasks', success=True, items_synced=len(msx_tasks))
+        SyncStatus.mark_completed('owned_tasks', success=True, items_synced=len(msx_tasks),
+                                  details=CREATOR_INVENTORY_MARKER)
         result["success"] = True
     except Exception as exc:
         db.session.rollback()

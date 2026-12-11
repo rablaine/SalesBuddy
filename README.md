@@ -181,8 +181,8 @@ Selected milestones in new and edited notes show their logged HVAs as compact
 tags. Hover a tag or Tab to it for the activity title, description, status, dates,
 and duration; Escape dismisses the details. This uses local milestone task
 history, including completed and canceled activities, without starting an MSX
-refresh. Newly created tasks refresh the tags automatically. Refresh the HVAs
-report through its normal sync to update history from MSX.
+refresh. Newly created tasks refresh the tags automatically. Use Refresh MSX tasks
+in HVAs and Tasks to update history from MSX.
 
 The desktop shell keeps a small, local input-focus diagnostic history for the
 intermittent issue where text fields stop accepting typing. If it happens, note
@@ -242,15 +242,30 @@ standalone UI iterations using entirely fictional data. See the
   Ctrl+Enter saves the note rather than selecting a picker result.
   A spinner shows work in progress, a check confirms completion for one second, and failures
   offer Retry refresh. Customers without an MSX link still use the inline linking workflow.
-- **HVA inventory** - Browse > Work > HVAs lists your owned high-value MSX tasks across
+- **HVAs and Tasks** - Browse > Work > HVAs and Tasks keeps the existing HVA workflow
+  on its own tab and adds a creator-based Tasks tab. Tasks includes all statuses,
+  HVA and non-HVA categories, work without a local milestone or customer, and tasks
+  you created that are now assigned to someone else. Tasks someone else created
+  and assigned to you are not included in creation totals. The task list starts
+  newest-created first, with global column sorting and pagination.
+  Daily, weekly and monthly stacked bars show all filtered creation activity,
+  not just the visible table page. Total bar height is the task count; HVA and
+  non-HVA segments show their share, with counts and percentages in tooltips and
+  an accessible data table. Reporting uses UTC dates and Sunday-start weeks.
+  Charts start on January 1, 2026; older tasks remain in the list. The first weekly
+  period covers January 1-3, followed by full Sunday-start weeks.
+  Missing MSX creation dates remain visible in the list but are excluded from
+  the chart. The first refresh after updating loads creator attribution.
+  The HVAs tab lists your owned high-value MSX tasks across
   all dates, including completed, canceled and unknown-status activities. Filter by
   status, category, customer, text or an inclusive UTC created/due/completed date
   window. Counts cover all matches; sorting covers every page. Activity dates display
   in local time and missing MSX dates stay unknown instead of using the import date.
   Refresh MSX tasks reuses Activity Coverage's existing durable activity reconciliation
-  job, not a new sync or schedule. The shared task stage now pulls every owned task,
-  including tasks with no matching local milestone, and follows all MSX pages before
-  replacing ownership membership. A verified SQLite backup precedes the one-time
+  job, not a new sync or schedule. The shared task stage pulls every owned or
+  self-created task, including tasks with no matching local milestone, and follows
+  all MSX pages before replacing ownership and creator membership. A verified SQLite
+  backup precedes the one-time
   task-table migration, preserving existing IDs, links, indexes and triggers.
   Complete open or unknown-status HVAs directly from their row with an inline
   confirmation. Completion updates MSX and retains the local activity and its
