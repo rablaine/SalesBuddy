@@ -8,7 +8,7 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
-## 12/11/2026
+## 12/11/2026 - 86549d90
 
 - *Electron Shell Update* - Right-click note images to copy them to the clipboard, including from the enlarged preview.
 
