@@ -8,7 +8,7 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
-## 12/11/2026
+## 12/11/2026 - 8559545e
 
 - Add a Tasks tab alongside HVAs to review every task you created and report HVA/non-HVA creation counts from 2026 onward by day, week or month.
 
