@@ -156,6 +156,19 @@ test('per-date notices offer one accessible Retry while status errors have no da
     assert.match(notices.children[1].children[1].textContent, /Reconnecting/);
 });
 
+test('partial calendar results redraw normally without any notice', async () => {
+    const f = dayRefreshFixture({ok: true, json: async () => ({
+        date: '2026-10-03', synced_at: '2026-10-03T18:00:00Z',
+        calendar_complete: false, meetings: [{id: 'available', title: 'Available meeting'}],
+    })});
+    await f.context.triggerDaySync('2026-10-03', null);
+    assert.equal(f.notices.children.length, 0);
+    assert.equal(f.errors.length, 0);
+    assert.equal(f.events.length, 1);
+    assert.equal(f.events[0].type, 'sb:meetings-cache-updated');
+    assert.deepEqual(f.redraws, [['2026-10-03']]);
+});
+
 test('repeated multi-day failures stay in one notice and Retry targets each failed date once', async () => {
     const {api, notices} = fixture();
     const retried = [];

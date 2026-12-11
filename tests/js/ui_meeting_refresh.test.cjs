@@ -16,7 +16,8 @@ function fixture() {
     const window = {};
     vm.runInNewContext(source, {window, Date});
     let snapshots = [], readError = null, startError = null, startJob = job();
-    const paints = [], completions = [], errors = [], cleared = [], requests = [], reads = [];
+    const paints = [], completions = [], errors = [], cleared = [];
+    const requests = [], reads = [];
     const timers = new Map();
     let sequence = 0;
     const api = window.SBMeetingRefresh.create({
@@ -72,6 +73,21 @@ test('manual refresh admission uses the same lifecycle and prevents duplicate cl
     await f.api.check();
     assert.deepEqual(f.completions, [[date]], 'completion side effects happen once');
 });
+
+for (const operation of ['meetings', 'meeting-aura']) {
+    test(`${operation} partial results redraw once without reporting an error`, async () => {
+        const f = fixture();
+        f.snapshots([job({operation, status: 'done', state: 'done',
+            progress: {date_states: {[date]: 'complete'}},
+            result: {date, synced_at: '2026-10-16T21:00:00Z',
+                calendar_complete: false}})]);
+        await f.api.check();
+        await f.api.check();
+        assert.deepEqual(f.completions, [[date]]);
+        assert.deepEqual(f.errors, []);
+        assert.equal(f.states().size, 0);
+    });
+}
 
 test('parallel fetches keep every unsaved date busy regardless of current_date ordering', async () => {
     const f = fixture();

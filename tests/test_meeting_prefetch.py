@@ -370,6 +370,65 @@ def test_empty_workiq_day_does_not_retry_or_emit_parse_failure():
     queue_workiq_call.assert_not_called()
 
 
+@pytest.mark.parametrize('status', ['partial', 'incomplete', 'calendar_lookup_failed'])
+@pytest.mark.parametrize('error_detail', [None, 'Search found 14 meetings but returned only 10'])
+def test_usable_incomplete_workiq_results_succeed_without_retry(status, error_detail):
+    """Keep retrieved meetings even when WorkIQ cannot confirm its total."""
+    available = {'subject': 'Customer sync', 'start_time': '2026-12-14T09:00:00-05:00'}
+    response = json.dumps({
+        'calendar_query_status': status, 'meetings': [available], 'error': error_detail,
+    })
+    with patch(
+        'app.services.workiq_service.query_workiq', return_value=response,
+    ) as query, patch(
+        'app.services.workiq_service.get_meetings_for_date',
+    ) as markdown_fallback:
+        meetings, error = meeting_prefetch.fetch_workiq_meetings_for_date('2026-12-14')
+
+    assert error is None
+    assert meetings == [available]
+    assert meeting_prefetch.is_partial_calendar(meetings)
+    query.assert_called_once()
+    markdown_fallback.assert_not_called()
+
+
+@pytest.mark.parametrize('meetings', [[], [{}], [{'subject': 'Missing time'}]])
+def test_partial_response_without_usable_meetings_is_not_a_confirmed_empty_day(meetings):
+    """An incomplete list without usable records must not wipe a saved calendar."""
+    with pytest.raises(meeting_prefetch.CalendarLookupError):
+        meeting_prefetch._extract_json_array(json.dumps({
+            'calendar_query_status': 'partial', 'meetings': meetings, 'error': None,
+        }))
+
+
+@pytest.mark.parametrize('offset', [-1, 0, 7])
+@pytest.mark.parametrize('outlook_available', [True, False])
+@pytest.mark.parametrize('outlook_meetings', [[], [{'subject': 'From Outlook'}]])
+def test_outlook_is_preferred_for_every_date_with_workiq_fallback(
+    offset, outlook_available, outlook_meetings,
+):
+    """Past, present and future dates use the same source preference."""
+    target = date.today() + timedelta(days=offset)
+    workiq_meetings = [{'subject': 'From WorkIQ'}]
+    with patch(
+        'app.services.outlook_calendar.fetch_outlook_meetings_for_date',
+        return_value=outlook_meetings,
+        side_effect=None if outlook_available else RuntimeError('Outlook not installed'),
+    ) as outlook, patch.object(
+        meeting_prefetch, 'fetch_workiq_meetings_for_date',
+        return_value=(workiq_meetings, None),
+    ) as workiq:
+        meetings, error = meeting_prefetch.fetch_meetings_for_date(target.isoformat())
+
+    assert error is None
+    assert meetings == (outlook_meetings if outlook_available else workiq_meetings)
+    outlook.assert_called_once_with(target)
+    if outlook_available:
+        workiq.assert_not_called()
+    else:
+        workiq.assert_called_once_with(target.isoformat())
+
+
 def test_workiq_envelope_with_citations_does_not_need_retry_or_markdown():
     """A complete JSON object plus commentary succeeds on the original WorkIQ call."""
     response = (

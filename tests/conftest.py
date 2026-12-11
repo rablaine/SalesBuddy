@@ -19,6 +19,17 @@ os.environ['FLASK_ENV'] = 'production'
 
 
 @pytest.fixture(autouse=True)
+def _isolate_outlook_calendar():
+    """Never read the user's real Outlook calendar during automated tests."""
+    from app.services import outlook_calendar
+
+    outlook_calendar.reset_outlook_availability()
+    with patch.object(outlook_calendar, '_configured_profile_name', return_value=None):
+        yield
+    outlook_calendar.reset_outlook_availability()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_msx_api_auth():
     """Remote API tests must explicitly mock tokens; never acquire real user credentials."""
     with patch('app.services.msx_api.get_msx_token', return_value=None):

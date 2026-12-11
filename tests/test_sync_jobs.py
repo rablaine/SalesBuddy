@@ -12,6 +12,32 @@ from app.models import Customer, Job, JobEvent, SyncStatus, Territory, UserPrefe
 from app.services import job_queue, sync_jobs
 
 
+def test_partial_meeting_sync_is_done_with_completeness_metadata(app, monkeypatch):
+    """Single-date jobs must save usable partial meetings without becoming failed jobs."""
+    from app.services.meeting_prefetch import CalendarMeetings
+
+    monkeypatch.setattr(
+        'app.services.meeting_prefetch.fetch_meetings_for_date',
+        lambda day: (CalendarMeetings([{
+            'subject': 'Available meeting', 'start_time': f'{day}T10:00:00-05:00',
+            'attendees': [],
+        }], complete=False), None),
+    )
+    with app.app_context():
+        db.session.add(Customer(name='Calendar test account', tpid=910807))
+        db.session.commit()
+        job = sync_jobs.admit_sync('meetings', {'date': '2026-12-14'})
+        assert job_queue.process_one('partial-calendar-worker', app=app)
+        db.session.refresh(job)
+        assert job.status == Job.STATUS_DONE
+        result = sync_jobs.job_snapshot(job)['result']
+        assert result['success'] is True
+        assert result['calendar_complete'] is False
+        assert result['error'] is None
+        assert not result.get('warning')
+        assert result['synced_at']
+        assert len(result['meetings']) == 1
+
 @pytest.mark.parametrize('initiator', ['manual', 'scheduled', 'followup'])
 def test_meeting_aura_requires_customers_before_admission(app, monkeypatch, initiator):
     """Every launcher rejects a missing account prerequisite before creating a failed job."""

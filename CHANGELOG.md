@@ -8,6 +8,10 @@ brought the change into `main`, so the admin Updates card can show
 Format: `## M/D/YYYY - <merge-short-sha>`. See
 `scripts/tag-changelog.ps1` for the helper that fills this in.
 
+## 12/11/2026
+
+- Refresh calendars through Outlook first when available, and quietly save usable partial WorkIQ results without losing previously synced meetings.
+
 ## 12/11/2026 - ae83351f
 
 - *Electron Shell Update* - Start and update reliably when Git is installed but missing from the desktop app's PATH, and explain startup failures clearly.

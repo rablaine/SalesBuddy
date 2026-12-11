@@ -108,6 +108,56 @@ def clean_meeting_tables(app):
 # ---------------------------------------------------------------------------
 
 class TestPreSyncPurge:
+    @pytest.mark.parametrize('partial_subject', ['Returned customer meeting', 'OOO'])
+    def test_partial_sync_preserves_omitted_ghosts_and_merges_the_daily_cache(
+        self, app, clean_meeting_tables, monkeypatch, partial_subject,
+    ):
+        """A usable WorkIQ subset updates returned meetings without deleting omissions."""
+        from app.models import DailyMeetingCache
+        from app.services.meeting_prefetch import _to_picker_dict, is_partial_calendar
+        from app.services.meeting_sync import sync_meetings_for_date
+
+        with app.app_context():
+            today = date.today()
+            returned = {
+                'subject': 'Returned customer meeting',
+                'start_time': f'{today.isoformat()}T14:00:00-05:00',
+                'organizer_email': 'seller@microsoft.com', 'attendees': [],
+            }
+            _stub_workiq(monkeypatch, [returned])
+            initial, error = sync_meetings_for_date(today.isoformat())
+            assert error is None
+            omitted = _seed_ghost(
+                subject='Omitted customer meeting', meeting_date=today,
+                start_time=datetime.combine(today, datetime.min.time()).replace(hour=10),
+                workiq_id='omitted-by-workiq',
+            )
+            cache = DailyMeetingCache.query.filter_by(meeting_date=today).one()
+            old_returned = {**initial[0], 'title': 'Outdated cached title'}
+            cache.meetings_json = json.dumps([_to_picker_dict(omitted), old_returned])
+            db.session.commit()
+            monkeypatch.setattr(
+                'app.services.workiq_service.query_workiq',
+                lambda *args, **kwargs: json.dumps({
+                    'calendar_query_status': 'partial',
+                    'meetings': [{**returned, 'subject': partial_subject}],
+                    'error': 'Only part of the list was available',
+                }),
+            )
+
+            meetings, error = sync_meetings_for_date(today.isoformat())
+
+            assert error is None
+            assert is_partial_calendar(meetings)
+            assert PrefetchedMeeting.query.filter_by(workiq_id='omitted-by-workiq').one()
+            assert len(meetings) == 2
+            assert {meeting['title'] for meeting in meetings} == {
+                'Omitted customer meeting',
+                'Returned customer meeting' if partial_subject != 'OOO'
+                else 'Outdated cached title',
+            }
+            assert cache.get_meetings() == meetings
+
     def test_purges_undismissed_un_noted_ghosts(
         self, app, clean_meeting_tables, monkeypatch,
     ):

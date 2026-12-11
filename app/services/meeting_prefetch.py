@@ -2,7 +2,7 @@
 
 Phase 1 of ``docs/PREFETCH_MEETINGS_BACKLOG.md``.
 
-Pulls today's meetings *with attendees* from WorkIQ as JSON each morning,
+Pulls meetings *with attendees* from corporate Outlook, falling back to WorkIQ JSON,
 stores them in ``PrefetchedMeeting`` / ``PrefetchedMeetingAttendee`` rows,
 and resolves each meeting to a known customer via domain matching. The
 note-form attendee scrape can then read attendees from the cache instead
@@ -46,6 +46,20 @@ INTERNAL_DOMAIN = 'microsoft.com'
 MAX_MEETING_ATTENDEES = 15
 WORKIQ_RETRY_DELAY_SECONDS = 2
 MAX_CALENDAR_DIFFERENCES = 12
+
+
+class CalendarMeetings(list[Dict[str, Any]]):
+    """Keep list-shaped callers compatible while carrying calendar completeness."""
+
+    def __init__(self, meetings: List[Dict[str, Any]], *, complete: bool) -> None:
+        """Attach source completeness without adding metadata to individual meetings."""
+        super().__init__(meetings)
+        self.complete = complete
+
+
+def is_partial_calendar(meetings: List[Dict[str, Any]]) -> bool:
+    """Return whether these usable meetings came from an incomplete calendar read."""
+    return isinstance(meetings, CalendarMeetings) and not meetings.complete
 
 
 def _is_internal_domain(domain: Optional[str]) -> bool:
@@ -93,7 +107,7 @@ class CalendarPayloadConflictError(ValueError):
             meetings = value.get('meetings') if isinstance(value, dict) else None
             self.payloads.append({
                 'status': status if status in (
-                    'meetings_found', 'no_meetings', 'calendar_lookup_failed',
+                    'meetings_found', 'no_meetings', 'partial', 'calendar_lookup_failed',
                 ) else 'unknown',
                 'meeting_count': len(meetings) if isinstance(meetings, list) else None,
             })
@@ -158,10 +172,15 @@ def _build_prompt(date_str: str) -> str:
         f"meeting list, not complete attendee or organizer details. Return "
         f"\"meetings_found\" with error null when meetings were retrieved, "
         f"even if those details are unavailable. Do not omit any meeting. "
-        f"Only if the calendar meeting list itself cannot be retrieved or "
-        f"confirmed, return calendar_query_status \"calendar_lookup_failed\", "
-        f"an empty meetings array, and a short error string explaining the "
-        f"failure. Do not include prose outside the code block."
+        f"Follow available calendar result pages when supported. If only some "
+        f"meetings can be retrieved, return calendar_query_status \"partial\", "
+        f"all available meetings, and a short error string explaining the limitation. "
+        f"Never discard retrieved meetings just because the search reports a larger "
+        f"total or a result limit prevents confirming the full list. Only when no "
+        f"meetings can be retrieved and the calendar cannot be confirmed empty, return "
+        f"calendar_query_status \"calendar_lookup_failed\", an empty meetings array, "
+        f"and a short error string explaining the failure. "
+        f"Do not include prose outside the code block."
     )
 
 
@@ -188,6 +207,8 @@ def _normalize_calendar_payload(value: Any) -> Any:
                 'meetingsfound': 'meetings_found',
                 'nomeetings': 'no_meetings',
                 'calendarlookupfailed': 'calendar_lookup_failed',
+                'partial': 'partial',
+                'incomplete': 'partial',
             }.get(item.replace('_', '').lower(), item)
         if canonical_key in normalized and normalized[canonical_key] != item:
             raise ValueError(f"conflicting calendar field: {canonical_key}")
@@ -220,7 +241,8 @@ def _calendar_differences(first: Any, repeated: Any) -> List[Dict[str, Any]]:
                 # Status and time values are only retained if they match their schema.
                 if (
                     isinstance(value, bool) or value is None
-                    or value in ('meetings_found', 'no_meetings', 'calendar_lookup_failed')
+                    or value in ('meetings_found', 'no_meetings', 'partial',
+                                 'calendar_lookup_failed')
                     or re.fullmatch(r'[\dT:+.Z -]{10,40}', value)
                 ):
                     result['value'] = value
@@ -314,6 +336,7 @@ def _extract_json_array(response: str) -> List[Dict[str, Any]]:
         raise ValueError("empty WorkIQ response")
     from app.services.workiq_service import repair_json_control_chars
 
+    complete = True
     code_blocks = _JSON_CODE_BLOCK_RE.findall(response)
     candidate = '\n'.join(code_blocks).strip() if code_blocks else response
 
@@ -369,6 +392,19 @@ def _extract_json_array(response: str) -> List[Dict[str, Any]]:
                     "meetings_found response must contain meetings and a null error",
                 )
             data = meetings
+        elif status in ('partial', 'calendar_lookup_failed') and isinstance(meetings, list):
+            data = [
+                meeting for meeting in meetings
+                if isinstance(meeting, dict)
+                and isinstance(meeting.get('subject'), str)
+                and meeting['subject'].strip()
+                and _parse_dt(meeting.get('start_time')) is not None
+            ]
+            if not data:
+                raise CalendarLookupError(
+                    f"WorkIQ calendar lookup was not confirmed: {status}",
+                )
+            complete = False
         else:
             raise CalendarLookupError(
                 f"WorkIQ calendar lookup was not confirmed: {status or 'unknown'}",
@@ -389,7 +425,8 @@ def _extract_json_array(response: str) -> List[Dict[str, Any]]:
 
     if not isinstance(data, list):
         raise ValueError("parsed JSON is not a list")
-    return _normalize_calendar_payload(data)
+    normalized = _normalize_calendar_payload(data)
+    return normalized if complete else CalendarMeetings(normalized, complete=False)
 
 
 def _known_internal_name(email: str) -> Optional[str]:
@@ -1059,7 +1096,7 @@ def prefetch_for_date_full(
 def fetch_meetings_for_date(
     date_str: str,
 ) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
-    """Fetch a date without database writes, preserving the historical Outlook fallback."""
+    """Read any date from corporate Outlook first, falling back to WorkIQ if unavailable."""
     try:
         target_date = datetime.strptime(date_str, '%Y-%m-%d').date()
     except ValueError as exc:
@@ -1072,24 +1109,14 @@ def fetch_meetings_for_date(
     # day-number click, ad-hoc back-fills, etc.) must NOT delete other
     # days' ghosts as a side effect.
 
-    raw_meetings: Optional[List[Dict[str, Any]]] = None
-    if target_date < date.today():
-        try:
-            from app.services.outlook_calendar import fetch_outlook_meetings_for_date
-            raw_meetings = fetch_outlook_meetings_for_date(target_date)
-            logger.info(
-                'Prefetch: read %d historical meetings from Outlook for %s',
-                len(raw_meetings), date_str,
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                'Prefetch: Outlook historical fetch failed for %s; using WorkIQ',
-                date_str,
-                exc_info=True,
-            )
-
-    if raw_meetings is None:
+    try:
+        from app.services.outlook_calendar import fetch_outlook_meetings_for_date
+        raw_meetings = fetch_outlook_meetings_for_date(target_date)
+    except Exception:  # noqa: BLE001
+        logger.info('Prefetch: Outlook unavailable for %s; using WorkIQ',
+                    date_str, exc_info=True)
         return fetch_workiq_meetings_for_date(date_str)
+    logger.info('Prefetch: read %d meetings from Outlook for %s', len(raw_meetings), date_str)
     return raw_meetings, None
 
 
@@ -1111,7 +1138,11 @@ def fetch_workiq_meetings_for_date(
         response = None
         try:
             response = query_workiq(prompt, timeout=240, operation='meeting_list')
-            return _extract_json_array(response), None
+            meetings = _extract_json_array(response)
+            if is_partial_calendar(meetings):
+                logger.warning('Prefetch: accepting %d partial WorkIQ meetings for %s',
+                               len(meetings), date_str)
+            return meetings, None
         except (ValueError, RuntimeError, TimeoutError, OSError) as exc:
             last_error = exc
             last_parse_error = str(exc)
@@ -1229,6 +1260,8 @@ def store_prefetched_meetings_for_date(
 
     db.session.commit()
     picker_list = [_to_picker_dict(m) for m in stored_meetings]
+    if is_partial_calendar(raw_meetings):
+        picker_list = CalendarMeetings(picker_list, complete=False)
     logger.info("Prefetch: stored %d meetings for %s",
                 len(stored_meetings), date_str)
     return len(stored_meetings), picker_list, None

@@ -139,6 +139,37 @@ def test_progress_retains_completed_dates_between_queries(monkeypatch, reset_syn
     assert published[-1]['message'] == 'Refreshing 2026-04-22 (3/3).'
 
 class TestEnsureMeetingAura:
+    def test_partial_day_is_a_successful_central_job(
+        self, app, clean_meeting_tables, reset_sync_state, monkeypatch,
+    ):
+        """Partial reads finish normally through parallel fetch and serialized storage."""
+        from app.models import Job
+        from app.services import job_queue, sync_jobs
+        from app.services.meeting_prefetch import CalendarMeetings
+
+        def partial_source(day_str):
+            """Return one valid meeting but no claim of a complete day."""
+            return CalendarMeetings([{
+                'subject': 'Partial customer sync',
+                'start_time': f'{day_str}T09:00:00-05:00', 'attendees': [],
+            }], complete=False), None
+
+        monkeypatch.setattr(
+            'app.services.meeting_prefetch.fetch_meetings_for_date', partial_source,
+        )
+        with app.app_context():
+            job = sync_jobs.admit_sync(
+                'meeting-aura', {'anchor': '2026-12-14', 'days_ahead': 0})
+            assert job_queue.process_one('partial-calendar-test', app=app)
+            db.session.refresh(job)
+            snapshot = sync_jobs.job_snapshot(job)
+            assert job.status == Job.STATUS_DONE
+            assert snapshot['result']['success'] is True
+            assert snapshot['result']['errors'] == {}
+            assert snapshot['progress']['date_states'] == {'2026-12-14': 'complete'}
+            assert snapshot['result']['counts'] == {'2026-12-14': 1}
+            assert len(DailyMeetingCache.query.one().get_meetings()) == 1
+
     def test_parallel_refresh_finishes_through_the_durable_worker(
         self, app, clean_meeting_tables, reset_sync_state, monkeypatch,
     ):
