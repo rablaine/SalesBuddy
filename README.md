@@ -173,6 +173,10 @@ user-data directory, outside the installation and notes database. The developmen
 shell uses its separate profile. Start-minimized and tray behavior are unchanged.
 This requires the updated Electron shell; a browser reload does not apply it.
 
+Right-click a loaded note image and choose **Copy Image** to copy the image itself
+to the clipboard, including from the enlarged image preview. Text copying remains
+separate. This requires the updated Electron shell.
+
 Selected milestones in new and edited notes show their logged HVAs as compact
 tags. Hover a tag or Tab to it for the activity title, description, status, dates,
 and duration; Escape dismisses the details. This uses local milestone task

@@ -75,7 +75,7 @@ function shellHarness({ boot = false, minimized = false, cachedTheme = null,
     menuTemplates: [],
     Menu: { buildFromTemplate: (template) => {
       electron.menuTemplates.push(template);
-      return {};
+      return {popup() {}};
     }, setApplicationMenu() {} },
     Tray: class extends EventEmitter { setToolTip() {} setContextMenu() {} },
     screen: Object.assign(new EventEmitter(), {
@@ -466,6 +466,40 @@ function fakeWindow() {
   };
   return win;
 }
+
+test('image context menu copies the clicked image without depending on text selection', () => {
+  const h = shellHarness();
+  const win = fakeWindow();
+  const copied = [];
+  win.webContents.copyImageAt = (x, y) => copied.push([x, y]);
+  h.api.configureWindow(win);
+  win.webContents.emit('context-menu', {}, {mediaType: 'image', hasImageContents: true,
+    x: 123, y: 456, editFlags: {canCut: false, canCopy: false, canPaste: false},
+    linkURL: 'http://localhost:5151/notes/42'});
+  const menu = h.electron.menuTemplates.at(-1);
+  const copy = menu.find(item => item.label === 'Copy Image');
+  assert.equal(copy.enabled, true);
+  assert.equal(menu.find(item => item.role === 'copy').enabled, false);
+  assert.ok(menu.some(item => item.label === 'Open Link in New Window'));
+  copy.click();
+  assert.deepEqual(copied, [[123, 456]]);
+});
+
+test('image context menu disables unloaded images and preserves ordinary text copying', () => {
+  const h = shellHarness();
+  const win = fakeWindow();
+  h.api.configureWindow(win);
+  const editFlags = {canCut: false, canCopy: true, canPaste: true};
+  win.webContents.emit('context-menu', {}, {mediaType: 'image', hasImageContents: false,
+    editFlags});
+  assert.equal(h.electron.menuTemplates.at(-1)
+    .find(item => item.label === 'Copy Image').enabled, false);
+  win.webContents.emit('context-menu', {}, {mediaType: 'none', editFlags});
+  const menu = h.electron.menuTemplates.at(-1);
+  assert.ok(!menu.some(item => item.label === 'Copy Image'));
+  assert.equal(menu.find(item => item.role === 'copy').enabled, true);
+  assert.equal(menu.find(item => item.role === 'paste').enabled, true);
+});
 
 test('native navigation publishes activity for main-frame pages and clears on stop', () => {
   const h = shellHarness();

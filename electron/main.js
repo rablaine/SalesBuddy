@@ -1254,6 +1254,11 @@ function configureWindow(win) {
       items.push({ type: 'separator' });
       items.push({ label: 'Open Link in New Window', click: () => openNewWindow(params.linkURL) });
     }
+    if (params.mediaType === 'image') {
+      items.push({ type: 'separator' });
+      items.push({ label: 'Copy Image', enabled: params.hasImageContents,
+        click: () => wc.copyImageAt(params.x, params.y) });
+    }
     items.push(
       { type: 'separator' },
       { role: 'cut', enabled: params.editFlags.canCut },
