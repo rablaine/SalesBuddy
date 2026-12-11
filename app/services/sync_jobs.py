@@ -400,10 +400,12 @@ def _execute_operation(operation: str, options: dict) -> dict:
         from app.services.copilot_actions import sync_copilot_action_items
         return sync_copilot_action_items()
     if operation == 'meetings':
+        from app.services.meeting_prefetch import is_partial_calendar
         from app.services.meeting_sync import get_cached_meetings, sync_meetings_for_date
         meetings, error = sync_meetings_for_date(options['date'])
         _, synced_at = get_cached_meetings(options['date'])
         return {'success': not bool(error), 'error': error, 'meetings': meetings,
+                'calendar_complete': not is_partial_calendar(meetings),
                 'date': options['date'], 'from_cache': False, 'synced_at': _iso(synced_at)}
     if operation == 'meeting-aura':
         from app.services.meeting_sync import ensure_meeting_aura

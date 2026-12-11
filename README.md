@@ -21,6 +21,13 @@ The MSI installer handles everything: prerequisites (Git, Python, Azure CLI, Nod
 
 ## Features
 
+Calendar refresh uses your configured corporate classic Outlook calendar first
+for all dates, with WorkIQ as the fallback when Outlook is unavailable. WorkIQ-only
+users can still sync when it returns an incomplete meeting list: available meetings
+are saved quietly and omitted cached meetings are preserved. You can create notes
+manually for any missing meetings. Genuine lookup failures still show an error
+and leave saved meetings unchanged.
+
 The note editor separates saved notes from recovery drafts. **Save Note** or
 **Save Changes** commits the note; **Close** preserves unfinished work on this
 device. **Discard Draft** or **Discard Changes** explicitly removes that recovery

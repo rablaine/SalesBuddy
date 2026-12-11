@@ -1,4 +1,4 @@
-"""Read historical calendar events from desktop Outlook."""
+"""Read calendar events from desktop Outlook for any date."""
 from __future__ import annotations
 
 import logging

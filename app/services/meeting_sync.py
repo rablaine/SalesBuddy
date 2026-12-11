@@ -120,19 +120,17 @@ def sync_meetings_for_date(
     date_str: str,
     prefetched_meetings: list[dict[str, Any]] | None = None,
 ) -> tuple[list, str | None]:
-    """Fetch meetings + attendees from WorkIQ and update both caches.
+    """Fetch meetings and attendees from Outlook or WorkIQ and update both caches.
 
-    Single WorkIQ call (JSON shape per Phase 0 of
-    PREFETCH_MEETINGS_BACKLOG.md) populates the PrefetchedMeeting tables
-    AND the legacy DailyMeetingCache so the meeting picker keeps working
-    without any additional WorkIQ traffic.
+    One source read populates the PrefetchedMeeting tables and the legacy
+    DailyMeetingCache so the meeting picker needs no additional remote traffic.
 
     Stale-ghost handling is post-sync, not pre-sync: we snapshot the
-    workiq_ids already present for this date, run the WorkIQ call (which
+    workiq_ids already present for this date, run the source read (which
     upserts what's still on the calendar), and only THEN drop the
-    snapshot ids that WorkIQ no longer returned. If WorkIQ fails or
-    returns nothing usable, the existing ghosts are preserved so the
-    user doesn't get a wiped-out day from a transient WorkIQ hiccup.
+    snapshot ids that a complete read no longer returned. Partial results
+    preserve omitted ghosts and cached picker entries. Failed reads leave
+    both caches unchanged.
 
     Dismissed ghosts and noted ghosts are always preserved.
 
@@ -145,6 +143,8 @@ def sync_meetings_for_date(
         Tuple of (meetings list in picker shape, error message or None).
     """
     from app.services.meeting_prefetch import (
+        CalendarMeetings,
+        is_partial_calendar,
         prefetch_for_date_full,
         store_prefetched_meetings_for_date,
     )
@@ -181,12 +181,12 @@ def sync_meetings_for_date(
             prefetched_meetings,
         )
     if err:
-        # WorkIQ call failed -- leave existing ghosts alone.
+            # A failed source read must leave existing ghosts alone.
         return [], err
 
-    # WorkIQ succeeded. Anything in the snapshot that wasn't re-upserted
-    # by this run is stale (canceled / moved) and should go.
-    if target_date is not None and purge_candidate_ids:
+    # Only a complete read can establish that an omitted meeting is stale.
+    partial = is_partial_calendar(picker_meetings)
+    if not partial and target_date is not None and purge_candidate_ids:
         returned_ids = {
             m.get('id') for m in picker_meetings if m.get('id')
         }
@@ -216,8 +216,12 @@ def sync_meetings_for_date(
 
     if target_date is None:
         target_date = datetime.strptime(date_str, '%Y-%m-%d').date()
-    payload = json.dumps(picker_meetings)
     cache = DailyMeetingCache.query.filter_by(meeting_date=target_date).first()
+    if partial and cache:
+        merged = {meeting['id']: meeting for meeting in cache.get_meetings()}
+        merged.update({meeting['id']: meeting for meeting in picker_meetings})
+        picker_meetings = CalendarMeetings(list(merged.values()), complete=False)
+    payload = json.dumps(picker_meetings)
     if cache:
         cache.meetings_json = payload
         cache.synced_at = datetime.now(timezone.utc)
