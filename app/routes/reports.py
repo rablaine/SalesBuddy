@@ -808,9 +808,9 @@ def reports_hub():
                 },
                 {
                     'id': 'hvas',
-                    'name': 'HVAs',
-                    'description': 'Browse your owned high-value activities, including completed '
-                                   'tasks, with status, creation dates, due dates and related work.',
+                    'name': 'HVAs and Tasks',
+                    'description': 'Manage owned HVAs and report on all tasks you created, '
+                                   'with creation activity by day, week or month.',
                     'icon': 'bi-lightning-charge',
                     'url': url_for('reports.report_hvas'),
                 },
@@ -2156,11 +2156,14 @@ def _read_hva_inventory() -> dict:
 
 @bp.route('/reports/hvas')
 def report_hvas():
-    """Browse every owned HVA task without starting from a meeting or milestone."""
+    """Keep the HVA workflow separate from creator-based task reporting."""
     from app.services.msx_api import TASK_CATEGORIES
 
     try:
-        data = _read_hva_inventory()
+        active_tab = request.args.get('tab', 'hvas')
+        if active_tab not in ('hvas', 'tasks'):
+            raise ValueError('Choose the HVAs or Tasks tab.')
+        data = _read_task_inventory() if active_tab == 'tasks' else _read_hva_inventory()
     except ValueError as exc:
         logger.info('Invalid HVA inventory filters: %s', exc)
         abort(400, description=str(exc))
@@ -2170,11 +2173,37 @@ def report_hvas():
         return url_for('reports.report_hvas', **{**request.args.to_dict(), **changes})
 
     return render_template(
-        'report_hvas.html', **data, inventory_url=inventory_url,
+        'report_tasks.html' if active_tab == 'tasks' else 'report_hvas.html',
+        **data, inventory_url=inventory_url,
         customers=Customer.query.order_by(Customer.name).all(),
         categories=[category for category in TASK_CATEGORIES if category['is_hva']],
         task_categories=TASK_CATEGORIES,
     )
+
+
+def _read_task_inventory() -> dict:
+    """Share validated task-report options between HTML, API and the read service."""
+    from app.services.hva_inventory import get_task_inventory
+
+    return get_task_inventory(
+        search=request.args.get('search', ''), status=request.args.get('status', ''),
+        customer_id=int(request.args['customer_id']) if request.args.get('customer_id') else None,
+        category=int(request.args['category']) if request.args.get('category') else None,
+        date_from=request.args.get('date_from'), date_to=request.args.get('date_to'),
+        sort=request.args.get('sort', 'created'), direction=request.args.get('direction', 'desc'),
+        page=int(request.args.get('page', '1')), per_page=int(request.args.get('per_page', '50')),
+        kind=request.args.get('kind', ''), interval=request.args.get('interval', 'weekly'),
+    )
+
+
+@bp.route('/api/reports/tasks')
+def api_task_inventory():
+    """Read created-task rows and full-scope creation histogram without starting a sync."""
+    try:
+        return jsonify(success=True, **_read_task_inventory())
+    except ValueError as exc:
+        logger.info('Invalid task inventory filters: %s', exc)
+        return jsonify(success=False, error=str(exc)), 400
 
 
 @bp.route('/api/reports/hvas')

@@ -152,7 +152,7 @@ def test_view_discovery_shared_refresh_and_read_tool_match_the_inventory(client,
     assert response.status_code == 200
     soup = BeautifulSoup(response.data, "html.parser")
     assert soup.select_one("body.sb-page-frame")
-    assert soup.h1.get_text() == "HVAs"
+    assert soup.h1.get_text() == "HVAs and Tasks"
     assert soup.select_one('#navBrowse a[href="/reports/hvas"]')
     assert soup.select_one('#navReports a[href="/reports/hvas"]')
     assert soup.select_one('.sb-context-bar a[href="/reports"]')

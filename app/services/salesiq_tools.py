@@ -1362,7 +1362,7 @@ def report_hvas(
     date_from: str | None = None, date_to: str | None = None,
     page: int = 1, per_page: int = 50,
 ) -> dict:
-    """Use the same owned-task inventory as Browse > Work > HVAs, without remote reads."""
+    """Use the HVAs tab in Browse > Work > HVAs and Tasks, without remote reads."""
     from urllib.parse import urlencode
     from app.services.hva_inventory import get_hva_inventory
 
@@ -1377,6 +1377,55 @@ def report_hvas(
         page=page, per_page=per_page,
     )
     params = urlencode({key: value for key, value in options.items() if value is not None})
+    return {'url': f'{_BASE}/reports/hvas?{params}', **data}
+
+
+@tool(
+    'report_tasks',
+    'Report all MSX tasks created by you, including completed, non-HVA and reassigned tasks. '
+    'Returns all-history paged records and filtered counts. Stacked creation activity starts '
+    'January 1, 2026 in UTC. Weeks start Sunday, with a partial first week. '
+    'Newest creation date is the default sort.',
+    {
+        'type': 'object',
+        'properties': {
+            'search': {'type': 'string'},
+            'status': {'type': 'string', 'enum': ['', 'open', 'completed', 'canceled', 'unknown']},
+            'kind': {'type': 'string', 'enum': ['', 'hva', 'non-hva']},
+            'customer_id': {'type': 'integer', 'minimum': 1},
+            'category': {'type': 'integer', 'description': 'MSX task category code.'},
+            'date_from': {'type': 'string', 'description': 'Inclusive UTC creation date.'},
+            'date_to': {'type': 'string', 'description': 'Inclusive UTC creation date.'},
+            'interval': {'type': 'string', 'enum': ['daily', 'weekly', 'monthly']},
+            'sort': {'type': 'string', 'enum': [
+                'created', 'subject', 'kind', 'status', 'category',
+                'customer', 'related', 'due', 'completed',
+            ]},
+            'direction': {'type': 'string', 'enum': ['asc', 'desc']},
+            'page': {'type': 'integer', 'minimum': 1},
+            'per_page': {'type': 'integer', 'minimum': 1, 'maximum': 100},
+        },
+    },
+)
+def report_tasks(
+    search: str = '', status: str = '', customer_id: int | None = None,
+    category: int | None = None, date_from: str | None = None, date_to: str | None = None,
+    interval: str = 'weekly', kind: str = '', sort: str = 'created', direction: str = 'desc',
+    page: int = 1, per_page: int = 50,
+) -> dict:
+    """Use the Tasks tab's shared creator-based query and aggregate all filtered matches."""
+    from urllib.parse import urlencode
+    from app.services.hva_inventory import get_task_inventory
+
+    options = {
+        'search': search, 'status': status, 'customer_id': customer_id, 'category': category,
+        'date_from': date_from, 'date_to': date_to, 'interval': interval, 'kind': kind,
+        'sort': sort, 'direction': direction, 'page': page, 'per_page': per_page,
+    }
+    data = get_task_inventory(**options)
+    params = urlencode({'tab': 'tasks', **{
+        key: value for key, value in options.items() if value is not None
+    }})
     return {'url': f'{_BASE}/reports/hvas?{params}', **data}
 
 

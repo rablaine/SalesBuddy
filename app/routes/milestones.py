@@ -244,6 +244,7 @@ def milestone_create_task(id):
         task_category_name=cat_info["label"],
         duration_minutes=duration_minutes,
         is_hva=task_category in HVA_TASK_CATEGORIES,
+        is_created_by_user=True,
         due_date=task_due_date,
         note_id=None,
         milestone_id=milestone.id,

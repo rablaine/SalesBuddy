@@ -740,7 +740,7 @@ class TestMilestoneSyncService:
         from app.services import milestone_sync
 
         monkeypatch.setattr(milestone_sync, 'get_tasks_for_milestones',
-                            lambda *args: {'success': True, 'tasks': []})
+                            lambda *args, **kwargs: {'success': True, 'tasks': []})
         monkeypatch.setattr(milestone_sync, '_sync_team_milestones',
                             lambda: {'success': True})
         monkeypatch.setattr(milestone_sync, '_sync_caip_activities',

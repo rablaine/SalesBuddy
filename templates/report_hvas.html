@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from 'partials/_sync_progress.html' import sync_progress %}
-{% block title %}HVAs - Sales Buddy{% endblock %}
+{% block title %}HVAs and Tasks - Sales Buddy{% endblock %}
 {% block body_class %}sb-page-frame{% endblock %}
 {% block extra_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/ui-page-frame.css') }}">
@@ -16,7 +16,7 @@
 <section class="sb-hvas sb-directory-frame sb-directory-frame-wide" data-sb-page-surface aria-labelledby="hvaTitle">
     <header class="hva-heading" data-sb-page-band>
         <div>
-            <h1 id="hvaTitle">HVAs</h1>
+            <h1 id="hvaTitle">HVAs and Tasks</h1>
             <p>Your owned high-value activities, including completed tasks and work outside local milestones.</p>
         </div>
         <nav class="hva-commands" aria-label="HVA commands">
@@ -26,6 +26,10 @@
             </button>
         </nav>
     </header>
+    <nav class="hva-tabs" data-sb-page-band aria-label="Activity views">
+        <a href="{{ url_for('reports.report_hvas') }}" aria-current="page">HVAs</a>
+        <a href="{{ url_for('reports.report_hvas', tab='tasks') }}">Tasks</a>
+    </nav>
     <div class="hva-summary" data-sb-page-band aria-label="Matching HVA counts">
         <strong>{{ summary.total }} matching</strong>
         <span>{{ summary.open }} open</span>

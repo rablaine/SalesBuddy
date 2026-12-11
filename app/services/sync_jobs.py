@@ -83,7 +83,7 @@ OPERATIONS = {
     'milestone-dates': Operation('Milestone audit dates', 'Committed and completed MSX dates.',
                                  'milestones', {}),
     'activity-reconciliation': Operation('Activity reconciliation',
-                                         'Refresh all owned MSX tasks and match saved meetings.',
+                                         'Refresh owned and self-created MSX tasks and match meetings.',
                                          'milestones', {}),
     'calendar-population': Operation('Fiscal-year calendar',
                                      'Resume calendar population from its saved checkpoint.',

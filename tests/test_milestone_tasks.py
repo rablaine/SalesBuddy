@@ -295,6 +295,7 @@ class TestMilestoneCreateTask:
             'success': True,
             'tasks': [{
                 'task_id': 'synced-after-upgrade', 'subject': 'Synced demo',
+                'is_current_owner': True, 'is_created_by_user': True,
                 'milestone_msx_id': task_milestone.msx_milestone_id,
                 'task_category': 861980002,
             }],
@@ -365,6 +366,10 @@ class TestMilestoneCreateTask:
         assert task.milestone_id == milestone.id
         assert task.description == 'Planning session for the migration'
         assert task.due_date is not None
+        inventory = client.get('/api/reports/tasks').get_json()
+        assert inventory['summary']['total'] == 1
+        assert inventory['rows'][0]['msx_task_id'] == 'msx-new-task-guid'
+        assert inventory['summary']['undated'] == 1
 
     @patch('app.services.msx_api.create_task')
     def test_create_task_non_hva(self, mock_create, app, client, db_session, sample_user):

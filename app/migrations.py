@@ -746,6 +746,7 @@ def _migrate_owned_task_inventory(db) -> None:
         return
     for name, definition in (
         ('is_current_owner', 'BOOLEAN NOT NULL DEFAULT 1'),
+        ('is_created_by_user', 'BOOLEAN NOT NULL DEFAULT 0'),
         ('msx_regarding_id', 'VARCHAR(50)'),
         ('msx_regarding_type', 'VARCHAR(100)'),
         ('msx_regarding_name', 'VARCHAR(500)'),

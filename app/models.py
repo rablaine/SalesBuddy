@@ -1516,7 +1516,7 @@ class Milestone(db.Model):
 
 
 class MsxTask(db.Model):
-    """Owned MSX task, optionally linked to a customer, milestone, note, or meeting."""
+    """Owned or self-created MSX task, optionally linked to local customer activity."""
     __tablename__ = 'msx_tasks'
     
     id = db.Column(db.Integer, primary_key=True)
@@ -1538,6 +1538,7 @@ class MsxTask(db.Model):
     statecode = db.Column(db.Integer, nullable=True)  # 0=Open, 1=Completed
     statuscode = db.Column(db.Integer, nullable=True)  # 5=Completed
     is_current_owner = db.Column(db.Boolean, default=True, nullable=False)
+    is_created_by_user = db.Column(db.Boolean, default=False, nullable=False)
     msx_regarding_id = db.Column(db.String(50), nullable=True)
     msx_regarding_type = db.Column(db.String(100), nullable=True)
     msx_regarding_name = db.Column(db.String(500), nullable=True)

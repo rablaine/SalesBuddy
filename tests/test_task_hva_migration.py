@@ -164,6 +164,27 @@ def test_owned_inventory_migration_backs_up_and_preserves_all_task_links_and_sch
         raw.rollback()
 
 
+def test_creator_membership_migration_preserves_rows_and_does_not_infer_authorship(migration_db):
+    """An old owned task needs remote creator attribution, not an assumed creator."""
+    seed_tasks(migration_db, 'is_hva BOOLEAN NOT NULL DEFAULT 0', milestone_nullable=True)
+    with migration_db.engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO msx_tasks (id, msx_task_id, subject, milestone_id, is_hva) "
+            "VALUES (7, 'existing', 'Previously owned', 3, 1)"
+        ))
+    _migrate_owned_task_inventory(migration_db)
+    _migrate_owned_task_inventory(migration_db)
+    with migration_db.engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT id, subject, milestone_id, is_current_owner, is_created_by_user "
+            "FROM msx_tasks"
+        )).fetchall() == [(7, "Previously owned", 3, 1, 0)]
+    columns = {column["name"]: column for column in inspect(migration_db.engine).get_columns(
+        "msx_tasks",
+    )}
+    assert columns["is_created_by_user"]["nullable"] is False
+
+
 def test_owned_inventory_rebuild_failure_rolls_back_and_restores_foreign_keys(migration_db):
     """A failed replacement leaves the original task table and a usable backup."""
     seed_tasks(migration_db, 'is_hva BOOLEAN NOT NULL DEFAULT 0')
